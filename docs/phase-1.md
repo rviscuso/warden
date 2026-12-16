@@ -16,6 +16,7 @@ warden up                           start the proxy and the controller (asks y/N
 warden down                         stop and remove them (agent home and workspace are kept)
 warden status   [--json]            daemon pin, container states
 warden logs     proxy|controller [-n N]
+warden attach                       connect your terminal to Claude Code (detach: Ctrl-P Ctrl-Q)
 warden proxy    [flags]             the egress proxy itself; runs inside the proxy container
 warden probe    [flags]             the canary probe; runs inside the canary container
 ```
@@ -792,8 +793,8 @@ Precisely (decided in the M6 review):
     incident file, then `warden down`. `down` removes the containers as usual and clears the
     incident.
 - **Session.** After verification `up` prints `Claude Code is running. Its session "<name>"
-  appears in the Claude app and at claude.ai/code.` and `Not there? Run docker attach warden-controller to see
-  Claude Code (detach with Ctrl-P then Ctrl-Q): on a first run it waits for you to log in.`, then exits 0. Warden doesn't read the
+  appears in the Claude app and at claude.ai/code.` and `Not there? Run warden attach to see Claude Code: on a first
+  run it waits for you to log in.`, then exits 0. Warden doesn't read the
   Remote Control URL (changed after the first live runs). Docker's `json-file` log driver keeps a
   line until its newline, and Claude Code's full-screen interface never prints one, so the log
   stays empty while Remote Control runs. The session appears in the Claude app either way, and
@@ -808,6 +809,15 @@ Precisely (decided in the M6 review):
   (the next `up` diffs against it).
 - **`logs proxy|controller [-n N]`:** pin check, then `docker logs --tail N <container>`, stdout to
   stdout and stderr to stderr. A non-zero docker exit is exit 1.
+- **`attach`** (added after the first live runs): stdin and stdout must be a terminal. It refuses
+  during an incident, when no controller is recorded, and when `warden-controller` isn't the
+  recorded container or isn't running. Then it runs `docker attach --detach-keys ctrl-p,ctrl-q
+  <recorded ID>` on the terminal itself, with no timeout. The detach keys are set explicitly so a
+  Docker config can't change them. When docker returns, it writes `controller.TerminalReset`,
+  which switches off mouse reporting, focus reporting and bracketed paste and shows the cursor.
+  Claude Code leaves those modes on when you detach, and the terminal then prints garbage. docker
+  exits 1 on a detach as well, so its exit code is ignored. A controller still running is exit 0
+  ("Detached"); one that stopped is exit 1, with the fix `warden up`.
 - **Container output is never printed raw** (`DESIGN.md` §2: the agent controls what its container
   prints). `logs` and the process names in a failed
   verification all go through `internal/termsafe`: every control character except newline and tab

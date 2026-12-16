@@ -56,6 +56,15 @@ type Streamer interface {
 	Stream(ctx context.Context, args []string, w io.Writer) (exitCode int, err error)
 }
 
+// Interactive runs one docker CLI invocation connected straight to the
+// user's terminal (docker attach): stdin, stdout and stderr are handed to
+// docker as they are, so it can put the terminal in raw mode. There is no
+// timeout: it ends when docker exits or ctx is done. The error rules are
+// Runner's.
+type Interactive interface {
+	Interactive(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (exitCode int, err error)
+}
+
 // FindBinary returns the first candidate that is an executable regular
 // file. Candidates must be absolute.
 func FindBinary(candidates []string) (string, error) {
@@ -93,6 +102,7 @@ type Exec struct {
 
 var _ Runner = (*Exec)(nil)
 var _ Streamer = (*Exec)(nil)
+var _ Interactive = (*Exec)(nil)
 
 // New validates opts and prepares <state>/docker-config: created with mode
 // 0700 if missing; if it exists, it must already be a 0700 directory owned
@@ -327,6 +337,33 @@ func (e *Exec) Stream(ctx context.Context, args []string, w io.Writer) (int, err
 	cmd.Dir = "/"
 	cmd.Stdout = w
 	cmd.Stderr = w // the same writer: os/exec serializes the two streams
+	cmd.WaitDelay = 5 * time.Second
+	err := cmd.Run()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return -1, fmt.Errorf("docker %s: %w", describe(args), ctxErr)
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if exitErr.Exited() {
+			return exitErr.ExitCode(), nil
+		}
+		return -1, fmt.Errorf("docker %s: %v", describe(args), exitErr)
+	}
+	if err != nil {
+		return -1, fmt.Errorf("docker %s: %w", describe(args), err)
+	}
+	return 0, nil
+}
+
+// Interactive runs docker with args as argv on the given streams, with no
+// timeout and nothing captured. Pass the *os.File of a terminal: os/exec
+// gives a file's descriptor to docker directly, so docker sees the
+// terminal itself.
+func (e *Exec) Interactive(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	cmd := exec.CommandContext(ctx, e.binary, args...)
+	cmd.Env = slices.Clone(e.env)
+	cmd.Dir = "/"
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	cmd.WaitDelay = 5 * time.Second
 	err := cmd.Run()
 	if ctxErr := ctx.Err(); ctxErr != nil {

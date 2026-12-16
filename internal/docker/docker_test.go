@@ -542,6 +542,37 @@ func TestStreamTimeout(t *testing.T) {
 	}
 }
 
+// TestInteractive: the streams go to docker as given, the environment is
+// the sanitized one, a non-zero exit is a code and no error, and there is
+// no timeout of its own: only ctx ends it.
+func TestInteractive(t *testing.T) {
+	s := newSetup(t)
+	s.opts.Timeout = 50 * time.Millisecond // must not apply
+	r := s.runner(t)
+	var out, errb bytes.Buffer
+	code, err := r.Interactive(context.Background(), helperArgs("cat"), strings.NewReader("typed"), &out, &errb)
+	if err != nil || code != 0 || out.String() != "typed" {
+		t.Fatalf("cat: %d %v %q", code, err, out.String())
+	}
+	out.Reset()
+	if code, err := r.Interactive(context.Background(), helperArgs("exit", "1"), nil, &out, &errb); err != nil || code != 1 || out.String() != "out" {
+		t.Fatalf("exit 1: %d %v %q", code, err, out.String())
+	}
+	out.Reset()
+	if code, err := r.Interactive(context.Background(), helperArgs("env"), nil, &out, &errb); err != nil || code != 0 ||
+		strings.Contains(out.String(), "GOTMPDIR") || !strings.Contains(out.String(), "DOCKER_CONFIG=") {
+		t.Fatalf("env: %d %v\n%s", code, err, out.String())
+	}
+	if code, err := r.Interactive(context.Background(), helperArgs("sleep", "200ms"), nil, &out, &errb); err != nil || code != 0 {
+		t.Fatalf("outlived the runner's timeout? %d %v", code, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := r.Interactive(ctx, helperArgs("sleep", "10s"), nil, &out, &errb); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ctx: %v", err)
+	}
+}
+
 // WithConfig runs docker with another, empty DOCKER_CONFIG and changes
 // nothing else, in the new runner or the old one.
 func TestWithConfig(t *testing.T) {

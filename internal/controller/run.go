@@ -376,7 +376,7 @@ func sessionNote(w io.Writer, name string) {
 		session = fmt.Sprintf("Its session %q", name)
 	}
 	fmt.Fprintf(w, "Claude Code is running. %s appears in the Claude app and at claude.ai/code.\n", session)
-	fmt.Fprintln(w, "Not there? Run docker attach warden-controller to see Claude Code (detach with Ctrl-P then Ctrl-Q): on a first run it waits for you to log in.")
+	fmt.Fprintln(w, "Not there? Run warden attach to see Claude Code: on a first run it waits for you to log in.")
 }
 
 // abort handles a failure after up -d was invoked and before verification
