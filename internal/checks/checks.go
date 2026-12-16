@@ -157,7 +157,12 @@ func (r *run) pass(id, title, detail string) {
 func (r *run) warn(id, title, detail, fix string) {
 	r.add(Result{ID: id, Title: title, Status: Warn, Detail: detail, Fix: fix})
 }
+
+// fail records a failed check. A fix that the detail already ends with (an
+// error that carries its fix, such as *paths.DirError) is shown once, on its
+// own line.
 func (r *run) fail(id, title, detail, fix string) {
+	detail = withoutFix(detail, fix)
 	r.add(Result{ID: id, Title: title, Status: Fail, Detail: detail, Fix: fix})
 }
 
@@ -767,4 +772,14 @@ func inspected(n int) string {
 		return "1 container inspected"
 	}
 	return fmt.Sprintf("%d containers inspected", n)
+}
+
+// withoutFix removes " (fix: <fix>)" from msg, where an error that carries
+// its fix put it, so output that prints the fix on its own line doesn't
+// repeat it.
+func withoutFix(msg, fix string) string {
+	if fix == "" {
+		return msg
+	}
+	return strings.Replace(msg, " (fix: "+fix+")", "", 1)
 }

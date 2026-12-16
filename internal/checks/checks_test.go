@@ -262,11 +262,36 @@ func TestCheckModeCreatesNothing(t *testing.T) {
 	if r.Fix != "run warden init" {
 		t.Fatalf("fix %q", r.Fix)
 	}
+	if strings.Contains(r.Detail, "fix:") {
+		t.Fatalf("the fix is repeated in the detail: %q", r.Detail)
+	}
 	if len(h.runnerOpts) != 0 {
 		t.Fatal("check created a runner (which would create docker-config)")
 	}
 	if _, err := os.Stat(h.env.Dirs.DockerConfigDir()); err == nil {
 		t.Fatal("docker-config was created")
+	}
+}
+
+// A non-empty docker-config fails each docker check once, with its fix shown
+// once: on the fix line, not again in the detail. The fix ends with init,
+// the only command that recreates the directory.
+func TestDockerConfigNotEmptyFixShownOnce(t *testing.T) {
+	h := newHarness(t)
+	dc := h.env.Dirs.DockerConfigDir()
+	if err := os.WriteFile(filepath.Join(dc, ".token_seed"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.env.NewRunner = func(o docker.Options) (docker.Runner, error) { return docker.New(o) }
+	rep := h.run()
+	for _, id := range []string{"host.compose", "daemon.reachable"} {
+		r := expect(t, rep, id, Fail, "cannot run docker: docker: "+dc+": must be empty but contains .token_seed")
+		if strings.Contains(r.Detail, "fix:") {
+			t.Errorf("%s: the fix is repeated in the detail: %q", id, r.Detail)
+		}
+		if r.Fix != "rm -r "+paths.ShellQuote(dc)+" && warden init" {
+			t.Errorf("%s: fix %q", id, r.Fix)
+		}
 	}
 }
 

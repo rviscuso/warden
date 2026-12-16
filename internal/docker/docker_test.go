@@ -468,7 +468,7 @@ func TestDockerConfigMustBeEmpty(t *testing.T) {
 		if !strings.Contains(de.Problem, "must be empty but contains "+entry) {
 			t.Errorf("%s: problem %q", entry, de.Problem)
 		}
-		if de.Fix != "rm -r "+paths.ShellQuote(dc)+" (Warden recreates it empty)" {
+		if de.Fix != "rm -r "+paths.ShellQuote(dc)+" && warden init" {
 			t.Errorf("%s: fix %q", entry, de.Fix)
 		}
 		if _, err := os.Lstat(p); err != nil {
