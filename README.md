@@ -59,6 +59,7 @@ as root.
 ./warden check             # runs the checks again; changes nothing
 ./warden up                # shows what it will start and asks y/N
 ./warden status            # shows the containers and the port URLs
+./warden egress list       # the hosts the agent may reach; see "Allowed hosts"
 ./warden logs controller   # or proxy; -n N for the last N lines
 ./warden attach            # your terminal on Claude Code; detach with Ctrl-P then Ctrl-Q
 ./warden down
@@ -85,6 +86,30 @@ yet, because Claude Code is waiting for you to log in:
 The login is kept in Warden's agent home, so later runs of `up` skip this. If your terminal
 still misbehaves after you detach (for example, if you used `docker attach` instead of
 `warden attach`), run `reset`.
+
+## Allowed hosts
+
+By default the agent reaches only the Anthropic hosts (`api.anthropic.com`,
+`platform.claude.com`), plus any package registries you allowed in `init`. Manage the list with
+`warden egress`:
+
+```
+./warden egress list                          # the list, and whether egress is open
+./warden egress allow pypi.org .example.com   # a leading dot also allows subdomains
+./warden egress remove pypi.org
+./warden egress open                          # any public HTTPS host, until reset
+./warden egress reset                         # back to the Anthropic hosts only, egress closed
+```
+
+Each change shows the new `config.json` with a diff and asks y/N. It takes effect at the next
+`./warden up`, whose diff shows it. Warden writes `config.json` in its own format, so comments and
+key order you added by hand are not kept. The Anthropic hosts can't be removed.
+
+`open` lets the agent send anything it can read (the workspace, its Claude login) to any public
+HTTPS host. Even then the proxy refuses IP addresses, private and internal addresses (your LAN,
+the Docker host, cloud metadata) and ports other than 443. It stays open until
+`./warden egress reset`, which also drops every host you added. While it's open, every `up`
+warns, `status` says `EGRESS OPEN`, and `check` warns.
 
 ## Ports
 

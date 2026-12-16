@@ -17,6 +17,7 @@ warden down                         stop and remove them (agent home and workspa
 warden status   [--json]            daemon pin, container states
 warden logs     proxy|controller [-n N]
 warden attach                       connect your terminal to Claude Code (detach: Ctrl-P Ctrl-Q)
+warden egress   list|allow H...|remove H...|open|reset   the allowlist (phase 1b; changes ask y/N)
 warden proxy    [flags]             the egress proxy itself; runs inside the proxy container
 warden probe    [flags]             the canary probe; runs inside the canary container
 ```
