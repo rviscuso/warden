@@ -380,12 +380,15 @@ func Up(env Env) error {
 		return err
 	}
 	if url == "" {
-		fmt.Fprintf(env.Stderr, "No Remote Control URL in the controller's log within %v. Its last lines:\n", URLWait)
-		for _, l := range lastLines(log, 20) {
-			fmt.Fprintf(env.Stderr, "  %s\n", l)
+		fmt.Fprintf(env.Stderr, "Claude Code hasn't started Remote Control within %v.\n%s", URLWait, LoginSteps)
+		if lines := lastLines(log, 20); len(lines) > 0 {
+			fmt.Fprintln(env.Stderr, "\nNot a first run? The controller's last log lines:")
+			for _, l := range lines {
+				fmt.Fprintf(env.Stderr, "  %s\n", l)
+			}
 		}
-		return fail("first run? log in with `docker attach warden-controller` (detach with Ctrl-P Ctrl-Q), then run `warden status`; or run `warden down` to stop",
-			"no Remote Control URL yet; the containers are still running")
+		return fail("follow the steps above, or run `warden down` to stop",
+			"waiting for you to log in to Claude Code; the containers are verified and still running")
 	}
 	t := env.Now().UTC()
 	c.RemoteControlURL, c.URLFoundAt = url, &t
@@ -660,6 +663,11 @@ func Status(env Env, jsonOut bool) error {
 		fmt.Fprintf(env.Stdout, "\nLast Remote Control URL: %s (found %s)\n", rep.URL, rep.URLFoundAt.Format(time.RFC3339))
 	} else {
 		fmt.Fprintln(env.Stdout, "\nNo Remote Control URL recorded.")
+		// Warden's own controller is running without a URL: most likely
+		// Claude Code is waiting for the first login.
+		if len(rep.Containers) == 2 && rep.Containers[1].Recorded && rep.Containers[1].State == "running" && rep.Incident == "" {
+			fmt.Fprint(env.Stdout, LoginSteps)
+		}
 	}
 	return nil
 }
@@ -767,3 +775,18 @@ func (s *session) incident(ctx context.Context, file string, verr error) error {
 	return fail("inspect the stopped containers (docker inspect warden-proxy warden-controller) and "+path+", then run warden down",
 		"%v", verr)
 }
+
+// LoginSteps is what up prints when no Remote Control URL appears: on a
+// first run, Claude Code is waiting for a login that only the user can do.
+const LoginSteps = `On a first run, Claude Code is waiting for you to log in:
+  1. Run: docker attach warden-controller
+     (if the screen is blank, press Enter)
+  2. Answer Claude Code's first-run questions. Log in with your Claude account
+     (claude.ai subscription): Remote Control doesn't work with an API key.
+  3. Open the login link in any browser, sign in, and paste the code back.
+  4. When Remote Control has started, detach with Ctrl-P then Ctrl-Q.
+     Don't press Ctrl-C: it stops Claude Code.
+  5. Run: warden status
+     (it prints the Remote Control URL)
+The login is kept in Warden's agent home, so later runs of warden up skip this.
+`
