@@ -77,6 +77,16 @@ func TestControllerImage(t *testing.T) {
 		return strings.TrimSpace(string(out) + string(errOut)), code
 	}
 
+	// A CMD is allowed (Debian's inherited ["bash"]) because it never runs:
+	// with an entrypoint set, Docker doesn't append the image's CMD. /bin/echo
+	// with no arguments prints an empty line; it would print the CMD if Docker
+	// appended it.
+	if len(cfg.Cmd) != 0 {
+		if out, code := run(true, "/bin/echo"); code != 0 || out != "" {
+			t.Errorf("entrypoint /bin/echo with the image's CMD %v: exit %d, output %q; want exit 0 and no output (the CMD must not run)", cfg.Cmd, code, out)
+		}
+	}
+
 	// Each tool's own version format: less, for one, has a single number.
 	for _, tool := range []struct{ cmd, want string }{
 		{"claude", `^\d+\.\d+\.\d+ \(Claude Code\)`},

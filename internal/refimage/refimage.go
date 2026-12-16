@@ -46,7 +46,6 @@ type inspected struct {
 	Config       struct {
 		User       string   `json:"User"`
 		Entrypoint []string `json:"Entrypoint"`
-		Cmd        []string `json:"Cmd"`
 		WorkingDir string   `json:"WorkingDir"`
 		Env        []string `json:"Env"`
 	} `json:"Config"`
@@ -103,9 +102,10 @@ func contract(im inspected, goarch string) []string {
 	if len(im.Config.Entrypoint) != 0 {
 		p = append(p, "has an ENTRYPOINT: Warden sets every service's entrypoint")
 	}
-	if len(im.Config.Cmd) != 0 {
-		p = append(p, "has a CMD: Warden sets every service's command")
-	}
+	// Any CMD is allowed, including one inherited from the base image (Debian's
+	// is ["bash"]). Docker uses an image's CMD only for a container that sets
+	// no entrypoint, and every container Warden runs sets one (compose.Validate
+	// requires it), so the CMD never runs.
 	if im.Config.WorkingDir != "/workspace" {
 		p = append(p, fmt.Sprintf("WorkingDir is %q, want /workspace", im.Config.WorkingDir))
 	}
