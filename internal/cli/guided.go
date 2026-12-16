@@ -468,10 +468,6 @@ func (g *guide) controllerImage() (string, error) {
 // build builds the reference image on "y". It returns "" (and no error)
 // when the user should be asked again.
 func (g *guide) build() (string, error) {
-	if !refimage.BuildxAvailable(g.ctx, g.r) {
-		g.refuse("%s", refimage.BuildxHint)
-		return "", nil
-	}
 	ref, err := images.Describe(images.ControllerDockerfile)
 	if err != nil {
 		return "", fmt.Errorf("the embedded Dockerfile: %w", err)
@@ -481,13 +477,22 @@ func (g *guide) build() (string, error) {
 		return "", err
 	}
 	defer b.Remove()
+	// Every buildx call uses the build's own Docker config, removed with it.
+	br, err := b.Runner(g.r, g.e.getuid())
+	if err != nil {
+		return "", err
+	}
+	if !refimage.BuildxAvailable(g.ctx, br) {
+		g.refuse("%s", refimage.BuildxHint)
+		return "", nil
+	}
 	g.say("Reference image: %s.", ref)
 	g.say("    docker %s", strings.Join(b.Args(), " "))
 	ok, err := g.yes("Build it now?")
 	if err != nil || !ok {
 		return "", err
 	}
-	s, ok := g.r.(docker.Streamer)
+	s, ok := br.(docker.Streamer)
 	if !ok {
 		return "", errors.New("the Docker runner cannot stream output")
 	}

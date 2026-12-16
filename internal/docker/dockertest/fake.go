@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/rviscuso/warden/internal/docker"
 )
 
 // Response is what one scripted invocation returns.
@@ -32,6 +34,10 @@ type Fake struct {
 	Calls [][]string
 	// Stdins holds each call's stdin (nil if none), parallel to Calls.
 	Stdins [][]byte
+	// Configs holds the DOCKER_CONFIG each call ran with, parallel to
+	// Calls: "" for the shared one, otherwise the directory given to
+	// WithConfig.
+	Configs []string
 }
 
 // New returns an empty Fake bound to t.
@@ -60,6 +66,10 @@ func (f *Fake) OnFile(argv []string, path string) *Fake {
 
 // Run implements docker.Runner.
 func (f *Fake) Run(ctx context.Context, args []string, stdin io.Reader) ([]byte, []byte, int, error) {
+	return f.run(ctx, args, stdin, "")
+}
+
+func (f *Fake) run(ctx context.Context, args []string, stdin io.Reader, config string) ([]byte, []byte, int, error) {
 	// Like the real runner: a call on a context that is already done doesn't
 	// run. It isn't recorded either.
 	if err := ctx.Err(); err != nil {
@@ -72,6 +82,7 @@ func (f *Fake) Run(ctx context.Context, args []string, stdin io.Reader) ([]byte,
 	f.mu.Lock()
 	f.Calls = append(f.Calls, append([]string(nil), args...))
 	f.Stdins = append(f.Stdins, in)
+	f.Configs = append(f.Configs, config)
 	r, ok := f.resp[strings.Join(args, " ")]
 	f.mu.Unlock()
 	if ok && r.Do != nil {
@@ -101,6 +112,50 @@ func (f *Fake) Called(argv []string) bool {
 // Stdout then Stderr are written to w.
 func (f *Fake) Stream(ctx context.Context, args []string, w io.Writer) (int, error) {
 	stdout, stderr, code, err := f.Run(ctx, args, nil)
+	w.Write(stdout)
+	w.Write(stderr)
+	return code, err
+}
+
+// WithConfig implements docker.ConfigScoper. Like the real runner, it
+// requires dir to exist and be empty. Calls through the returned runner
+// share f's script and are recorded in f, with dir in Configs.
+func (f *Fake) WithConfig(dir string, uid int) (docker.Runner, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("dockertest: %w", err)
+	}
+	if len(entries) != 0 {
+		return nil, fmt.Errorf("dockertest: %s is not empty", dir)
+	}
+	return &scoped{f: f, dir: dir}, nil
+}
+
+// ConfigOf returns the DOCKER_CONFIG the first call to argv ran with ("" for
+// the shared one), and whether there was such a call.
+func (f *Fake) ConfigOf(argv []string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want := strings.Join(argv, " ")
+	for i, c := range f.Calls {
+		if strings.Join(c, " ") == want {
+			return f.Configs[i], true
+		}
+	}
+	return "", false
+}
+
+type scoped struct {
+	f   *Fake
+	dir string
+}
+
+func (s *scoped) Run(ctx context.Context, args []string, stdin io.Reader) ([]byte, []byte, int, error) {
+	return s.f.run(ctx, args, stdin, s.dir)
+}
+
+func (s *scoped) Stream(ctx context.Context, args []string, w io.Writer) (int, error) {
+	stdout, stderr, code, err := s.Run(ctx, args, nil)
 	w.Write(stdout)
 	w.Write(stderr)
 	return code, err

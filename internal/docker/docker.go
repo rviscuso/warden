@@ -133,6 +133,45 @@ func New(opts Options) (*Exec, error) {
 	}, nil
 }
 
+// ConfigScoper is a runner that can run docker with another DOCKER_CONFIG
+// directory. docker buildx writes its own state into DOCKER_CONFIG (a
+// buildx/ directory and .token_seed files), which would leave the shared
+// <state>/docker-config non-empty and stop every later command. A build
+// runs with a throwaway directory instead, deleted with the build.
+type ConfigScoper interface {
+	WithConfig(dir string, uid int) (Runner, error)
+}
+
+var _ ConfigScoper = (*Exec)(nil)
+
+// WithConfig returns a runner that is e with DOCKER_CONFIG=dir. dir must be
+// absolute, a 0700 directory owned by uid, and empty, like
+// <state>/docker-config when New runs. e itself is unchanged.
+func (e *Exec) WithConfig(dir string, uid int) (Runner, error) {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return nil, fmt.Errorf("docker: config directory %q is not an absolute path", dir)
+	}
+	if err := paths.CheckDir(dir, uid); err != nil {
+		return nil, fmt.Errorf("docker: %w", err)
+	}
+	if err := checkEmpty(dir); err != nil {
+		return nil, fmt.Errorf("docker: %w", err)
+	}
+	c := *e
+	c.env = slices.Clone(e.env)
+	replaced := false
+	for i, kv := range c.env {
+		if strings.HasPrefix(kv, "DOCKER_CONFIG=") {
+			c.env[i] = "DOCKER_CONFIG=" + dir
+			replaced = true
+		}
+	}
+	if !replaced {
+		return nil, errors.New("docker: the runner has no DOCKER_CONFIG to replace")
+	}
+	return &c, nil
+}
+
 func ensurePrivateDir(dir string, uid int) error {
 	err := paths.CheckDir(dir, uid)
 	if !errors.Is(err, fs.ErrNotExist) {

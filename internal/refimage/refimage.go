@@ -118,7 +118,8 @@ func contract(im inspected, goarch string) []string {
 }
 
 // BuildxAvailable reports whether docker buildx runs. The reference
-// Dockerfile needs BuildKit (ADD --checksum, ADD --chmod, TARGETARCH).
+// Dockerfile needs BuildKit (ADD --checksum, ADD --chmod, TARGETARCH). r
+// should come from Build.Runner: buildx may write its state to DOCKER_CONFIG.
 func BuildxAvailable(ctx context.Context, r docker.Runner) bool {
 	ctx, cancel := context.WithTimeout(ctx, InspectTimeout)
 	defer cancel()
@@ -138,7 +139,9 @@ type Build struct {
 }
 
 // Prepare makes <state>/build/<random>/context/Dockerfile from the embedded
-// Dockerfile (directories 0700, file 0600). rnd nil means crypto/rand.
+// Dockerfile, and an empty <state>/build/<random>/docker-config for the
+// build's docker calls (directories 0700, file 0600). rnd nil means
+// crypto/rand.
 func Prepare(stateDir string, uid int, rnd io.Reader) (*Build, error) {
 	if rnd == nil {
 		rnd = rand.Reader
@@ -159,9 +162,11 @@ func Prepare(stateDir string, uid int, rnd io.Reader) (*Build, error) {
 		return nil, fmt.Errorf("build: %w", err)
 	}
 	bd := &Build{dir: dir}
-	if err := os.Mkdir(bd.Context(), 0o700); err != nil {
-		bd.Remove()
-		return nil, fmt.Errorf("build: %w", err)
+	for _, d := range []string{bd.Context(), bd.dockerConfig()} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			bd.Remove()
+			return nil, fmt.Errorf("build: %w", err)
+		}
 	}
 	f, err := os.OpenFile(filepath.Join(bd.Context(), "Dockerfile"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
@@ -182,6 +187,24 @@ func (b *Build) Context() string { return filepath.Join(b.dir, "context") }
 
 func (b *Build) iidFile() string { return filepath.Join(b.dir, "iid") }
 
+func (b *Build) dockerConfig() string { return filepath.Join(b.dir, "docker-config") }
+
+// Runner returns r with DOCKER_CONFIG set to this build's own empty
+// directory. Use it for every buildx call: buildx writes its state there
+// (buildx/, .token_seed), and Remove deletes it, so Warden's shared
+// <state>/docker-config stays empty. A runner that can't do this is refused.
+func (b *Build) Runner(r docker.Runner, uid int) (docker.Runner, error) {
+	s, ok := r.(docker.ConfigScoper)
+	if !ok {
+		return nil, errors.New("build: the Docker runner cannot use a separate Docker config")
+	}
+	br, err := s.WithConfig(b.dockerConfig(), uid)
+	if err != nil {
+		return nil, fmt.Errorf("build: %w", err)
+	}
+	return br, nil
+}
+
 // Args is the docker argv for the build, shown to the user before it runs.
 func (b *Build) Args() []string {
 	return []string{"buildx", "build", "--progress=plain", "--iidfile", b.iidFile(), b.Context()}
@@ -190,7 +213,7 @@ func (b *Build) Args() []string {
 // Remove deletes the build directory.
 func (b *Build) Remove() error { return os.RemoveAll(b.dir) }
 
-// Run builds and returns the image ID. The build output streams to w as it
+// Run builds and returns the image ID. r should come from Runner. The build output streams to w as it
 // arrives, through termsafe: it includes text from the build's RUN steps,
 // which is untrusted (DESIGN.md, section 2).
 func (b *Build) Run(ctx context.Context, r docker.Streamer, w io.Writer) (string, error) {
