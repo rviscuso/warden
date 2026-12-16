@@ -18,6 +18,9 @@ import (
 
 var ctrlID = "sha256:" + strings.Repeat("c1", 32)
 
+// zeroImage is the example config's placeholder controller image.
+var zeroImage = "sha256:" + strings.Repeat("0", 64)
+
 // goodImage is docker image inspect of an image that meets the contract.
 func goodImage(id string) string {
 	b, _ := json.Marshal(map[string]any{

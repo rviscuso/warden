@@ -11,3 +11,4 @@ at test time with the test's temporary directory.
 | `docker-version.json` | Recorded on the same host, trimmed to `Server.Version` and `Components` |
 | `compose-version.json` | Recorded on the same host (Compose 2.40.3, Ubuntu `docker-compose-v2`), verbatim |
 | `docker-inspect-shared.json`, `docker-volume-inspect.json` | Derived from Docker's documented inspect format (not recorded) |
+| `image-inspect-good.json` | Derived (not recorded): the fields of `docker image inspect` the image contract reads, for an image that passes it; ID all zeros |

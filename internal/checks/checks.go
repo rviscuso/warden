@@ -25,6 +25,7 @@ import (
 	"github.com/rviscuso/warden/internal/docker"
 	"github.com/rviscuso/warden/internal/mounts"
 	"github.com/rviscuso/warden/internal/paths"
+	"github.com/rviscuso/warden/internal/refimage"
 	"github.com/rviscuso/warden/internal/state"
 )
 
@@ -52,7 +53,7 @@ type Mode int
 
 // Modes.
 const (
-	ModeInit  Mode = iota // every check except daemon.pin
+	ModeInit  Mode = iota // every check except daemon.pin and controller.image
 	ModeCheck             // every check, read-only
 )
 
@@ -133,6 +134,9 @@ func Run(env Env) *Report {
 	r.dockerAccess()
 	r.compose()
 	r.daemonReachable()
+	if env.Mode == ModeCheck {
+		r.controllerImage()
+	}
 	r.daemonMode()
 	r.daemonCgroup()
 	r.daemonSeccomp()
@@ -446,6 +450,38 @@ func (r *run) daemonReachable() {
 	r.rep.Daemon.ID = info.ID
 	r.rep.Daemon.Socket = r.rep.Config.Docker.Socket
 	r.pass(id, title, "daemon "+info.ID)
+}
+
+// controllerImage checks controller.image the way the guided init checks
+// the image it is given: local, and passing the controller image contract
+// (DESIGN.md, section 6). Without it, an ID typed into config.json by hand
+// would never be checked.
+func (r *run) controllerImage() {
+	const id, title = "controller.image", "controller image is local and passes the image contract"
+	if !r.need(id, title, "daemon.reachable") {
+		return
+	}
+	rn, err := r.dockerRunner()
+	if err != nil {
+		r.fail(id, title, oneLine(err), fixOf(err))
+		return
+	}
+	ref := r.rep.Config.Controller.Image
+	got, err := refimage.Check(r.env.Ctx, rn, ref, r.env.GOARCH)
+	const fix = "build or pull the image, or delete config.json and run warden init to build Warden's reference image"
+	switch {
+	case errors.Is(err, refimage.ErrNotLocal):
+		r.fail(id, title, ref+" is not on this machine", fix)
+		return
+	case err != nil:
+		r.fail(id, title, ref+": "+oneLine(err), fix)
+		return
+	}
+	detail := got
+	if got != ref {
+		detail = ref + " is " + got
+	}
+	r.pass(id, title, detail)
 }
 
 func (r *run) daemonMode() {

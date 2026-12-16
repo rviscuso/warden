@@ -44,15 +44,7 @@ func TestUpDown(t *testing.T) {
 	}
 	s := newSandbox(t)
 	s.initialized(t)
-	cfg, err := os.ReadFile(s.configFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	placeholder := `"image": "sha256:` + strings.Repeat("0", 64) + `"`
-	if !strings.Contains(string(cfg), placeholder) {
-		t.Fatalf("no controller.image placeholder in:\n%s", cfg)
-	}
-	os.WriteFile(s.configFile(), []byte(strings.Replace(string(cfg), placeholder, `"image": "`+image+`"`, 1)), 0o600)
+	s.useImage(t, image)
 
 	recordContainer(t, controller.ProxyName)
 	recordContainer(t, controller.ControllerName)
