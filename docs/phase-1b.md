@@ -22,7 +22,7 @@ Decided in review (2026-12-16):
 | Runtime sources | Official releases, pinned by version and SHA-256 in the Dockerfile; Python through uv, Rust through rustup |
 | Runtimes offered | Python, Node.js, Go, Rust; pnpm as an add-on to Node.js |
 | Package registries | Offered per runtime as a separate `y/N`, default no |
-| Build | A second layer on top of the reference image; the reference image is unchanged |
+| Build | One Dockerfile: the reference Dockerfile unchanged (its final stage named), then the runtime steps. A second build `FROM` the reference image ID doesn't work under BuildKit (tested on a real host) |
 | Next.js | Not a runtime: it is a project dependency. Node.js and the npm registry are enough |
 | Ports | Moved forward from phase 3 into this phase |
 | Open egress | Only as a learning mode, from `up --learn` until `down`, never a saved setting; the allowlist stays the default |
@@ -62,11 +62,12 @@ Rules (each checked by the contract test):
   Dockerfile, because the Rust manifest is trusted over HTTPS rather than pinned. The exact
   toolchain version is still pinned, and `rustup-init` itself is pinned by a literal checksum.
 - Everything is installed outside `/home`, owned by root, not writable by the agent.
-- The reference image ends with `USER 65534:65534`, so installing into `/opt` needs root. The
-  runtime Dockerfile sets `USER 0` once, right after its first `FROM`, and its last instruction is
-  `USER 65534:65534`. The contract test allows `USER 0` only there (the reference Dockerfile's
-  rule, no root `USER` anywhere, stays as it is), and the contract check on the built image still
-  requires a non-root user.
+- The reference image ends with `USER 65534:65534`, so installing into `/opt` needs root. Every
+  runtime stage starts `FROM reference` or `FROM` an earlier runtime stage, and its first
+  instruction is `USER 0`; the final stage's last instruction is `USER 65534:65534`. The contract
+  test allows `USER 0` only as the first instruction of a runtime stage (the reference
+  Dockerfile's rule, no root `USER` anywhere, stays as it is), and the contract check on the built
+  image still requires a non-root user.
 - The final stage keeps the reference image's `USER 65534:65534`, `WORKDIR /workspace`, `HOME` and
   `DISABLE_AUTOUPDATER`, and adds no `ENTRYPOINT` or `CMD`. The result must pass the controller
   image contract (`docs/phase-1.md`), checked after the build as today.
@@ -102,29 +103,37 @@ Rules (each checked by the contract test):
 
 ### Build
 
-A second build on top of the reference image, `FROM` its image ID, never a tag:
+One build of one Dockerfile: the reference Dockerfile, unchanged, followed by the runtime steps,
+which build on its final stage inside the same file:
 
 ```
-FROM <reference image ID> AS base        (the ID the reference build just recorded)
-… one block per chosen runtime, in the catalog's order …
-FROM <last block>
+<the reference Dockerfile, whose final stage is named: FROM claude-${TARGETARCH} AS reference>
+… per chosen runtime, in the catalog's order: its stages, each FROM reference or an earlier
+  runtime stage, each starting with USER 0 (one stage per architecture for downloads) …
+FROM <the last runtime stage>
 USER 65534:65534
 ```
 
-- Warden generates this Dockerfile from fixed fragments compiled into the binary, in a fixed order,
-  into a fresh `<state>/build/<random>/context/` holding only that file, as the reference build
-  does. The same build rules apply: `docker buildx build --progress=plain --iidfile …`, the build's
-  own empty Docker config, output streamed through `termsafe`, 20 minutes, directory always
-  removed.
-- If the user chooses no runtime, there is no second build: the controller image is the reference
-  image, exactly as today.
-- Open question 1: whether BuildKit's default `docker` driver resolves `FROM sha256:<ID>` from the
-  local image store without trying a registry. To be proven on a real host before implementation.
-- The reference build record (`<state>/reference-image.json`) gains the runtime build:
-  `{runtimes: ["python", "node", …], dockerfile_sha256, image_id}`. A later guided `init` offers a
-  recorded build as the default only if the reference part is reusable (as today), the selection
-  is the same, the generated Dockerfile's SHA-256 matches and the image is local and passes the
-  contract.
+- Tested on a real host (2026-12-16): BuildKit's default `docker` driver doesn't resolve
+  `FROM sha256:<ID>` from the local image store. It looks the ID up as an image on Docker Hub
+  (`docker.io/library/sha256:…`) and fails with `pull access denied`. So a separate second build
+  `FROM` the reference image's ID is impossible. A local tag would work, but anyone with Docker
+  access can move a tag between Warden tagging and building, so the base would no longer be
+  pinned. Building both in one file keeps everything pinned and needs no lookup at all.
+- BuildKit caches each step, so the reference part is rebuilt only when it changes.
+- The reference Dockerfile changes in one way: its final stage gets the name `reference`. That
+  changes its SHA-256 once, so an existing reference build record stops matching and the next
+  `build` rebuilds it, mostly from cache.
+- Warden generates the runtime part from fixed fragments compiled into the binary, in a fixed
+  order, and appends it to the embedded reference Dockerfile. The result goes into a fresh
+  `<state>/build/<random>/context/` holding only that file, as the reference build does. The same
+  build rules apply: `docker buildx build --progress=plain --iidfile …`, the build's own empty
+  Docker config, output streamed through `termsafe`, 20 minutes, directory always removed.
+- If the user chooses no runtime, Warden builds the reference Dockerfile alone, exactly as today.
+- The build record (`<state>/reference-image.json`) gains `runtimes: ["python", "node", …]`, and
+  its `dockerfile_sha256` is the SHA-256 of the Dockerfile actually built. A later guided `init`
+  offers a recorded build as the default only if the selection is the same, the SHA-256 matches
+  what this binary would generate for it, and the image is local and passes the contract.
 
 ### Guided `init`
 
@@ -146,8 +155,8 @@ The controller image question (`docs/phase-1.md`, step 6) changes only on `build
 
    Without them the agent can run code but can't install packages. `github.com` is never offered
    here: allowing it lets the agent send data almost anywhere.
-3. One summary line, the exact build command(s) and `Build it now? [y/N]`, as today. The reference
-   build runs first (or is reused), then the runtime build.
+3. One summary line, the exact build command and `Build it now? [y/N]`, as today. One build, of
+   the reference Dockerfile with the chosen runtimes appended.
 4. The contract check runs on the final image, whose ID goes into `controller.image`.
 
 Changing the runtimes later means running the guided `init` again (delete `config.json` first;
@@ -288,9 +297,9 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
 
 - Contract test (`images/images_test.go`) over every fragment and every combination of runtimes
   (Python, Node.js, Node.js+pnpm, Go, Rust: 24 combinations): every rule above; every download
-  pinned with a literal checksum per architecture; the fixed order; the reference image untouched.
+  pinned with a literal checksum per architecture; the fixed order; the reference part byte-identical to the embedded reference Dockerfile.
 - Guided `init`: each question, the registry hosts added only on `y`, the record and its reuse
-  rules, no second build when nothing is chosen.
+  rules, the reference Dockerfile alone when nothing is chosen.
 - Config: each `ports` rule has a failing test.
 - Compose: published ports only on the proxy, only `127.0.0.1`, exactly the declared ones.
 - `warden proxy --forward`: splices, logs, refuses an undeclared target.
@@ -308,11 +317,7 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
 
 ## Open questions
 
-1. **`FROM` an image ID under BuildKit.** Does the default `docker` driver resolve
-   `FROM sha256:<ID>` locally? To be tested on a real host before implementation. If not: build
-   both in one multi-stage Dockerfile (the reference Dockerfile unchanged as its first stages),
-   which gives up the separate second layer.
-
-Resolved in review (2026-12-16): Rust through rustup; the uv settings above; changing runtimes by
+None left. Resolved in review (2026-12-16): `FROM` an image ID doesn't work under BuildKit, so one
+combined Dockerfile (see Build); Rust through rustup; the uv settings above; changing runtimes by
 running the guided `init` again; no size warning; `127.0.0.1` only; learning mode ends only with
 `warden down`.
