@@ -35,12 +35,16 @@ type Daemon struct {
 }
 
 // Controller is what up applied: the exact compose bytes, the containers
-// it started (cleared by down) and the last Remote Control URL.
+// it started (cleared by down) and any incident.
 type Controller struct {
-	AppliedCompose   string     `json:"applied_compose"`
-	AppliedAt        time.Time  `json:"applied_at"`
-	ProxyID          string     `json:"proxy_id,omitempty"`
-	ControllerID     string     `json:"controller_id,omitempty"`
+	AppliedCompose string    `json:"applied_compose"`
+	AppliedAt      time.Time `json:"applied_at"`
+	ProxyID        string    `json:"proxy_id,omitempty"`
+	ControllerID   string    `json:"controller_id,omitempty"`
+	// RemoteControlURL and URLFoundAt were written by earlier versions,
+	// which read the URL from the controller's log. Warden no longer reads
+	// or writes them; they stay so an older state file still loads (unknown
+	// fields are refused), and the next up drops them.
 	RemoteControlURL string     `json:"remote_control_url,omitempty"`
 	URLFoundAt       *time.Time `json:"url_found_at,omitempty"`
 	// Incident is the evidence file of a failed post-start verification: the

@@ -1,0 +1,54 @@
+package controller
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// The controller runs with a TTY, so its log is full of terminal escape
+// sequences. warden logs controller removes them whole with StripTerminal
+// before termsafe drops whatever control characters are left.
+
+var (
+	// OSC sequences: ESC ] ... terminated by BEL or ESC \. For OSC 8
+	// hyperlinks (ESC ] 8 ; params ; URI ST) the URI is kept, separated by
+	// spaces, in case the visible text isn't the URL itself.
+	oscSeq = regexp.MustCompile(`\x1b\]([^\x07\x1b]*)(?:\x07|\x1b\\)`)
+	// CSI sequences: ESC [ params intermediates final. Colours (final m) are
+	// removed; cursor movement and erasing stand for space a TUI skipped, so
+	// they become spaces and words, and a URL's end, stay apart.
+	csiSeq = regexp.MustCompile(`\x1b\[([0-?]*)[ -/]*([@-~])`)
+	// Other two-byte escapes.
+	escSeq = regexp.MustCompile(`\x1b[@-Z\\-_]`)
+)
+
+// StripTerminal removes terminal escape sequences from a TTY log, keeping
+// OSC 8 hyperlink targets, and turns carriage returns into newlines.
+func StripTerminal(s string) string {
+	s = oscSeq.ReplaceAllStringFunc(s, func(m string) string {
+		body := oscSeq.FindStringSubmatch(m)[1]
+		if rest, ok := strings.CutPrefix(body, "8;"); ok {
+			if _, uri, ok := strings.Cut(rest, ";"); ok && uri != "" {
+				return " " + uri + " "
+			}
+		}
+		return ""
+	})
+	s = csiSeq.ReplaceAllStringFunc(s, func(m string) string {
+		sub := csiSeq.FindStringSubmatch(m)
+		switch sub[2] {
+		case "m": // colours and styles
+			return ""
+		case "C": // cursor forward n columns: n spaces
+			n, err := strconv.Atoi(sub[1])
+			if err != nil || n < 1 {
+				n = 1
+			}
+			return strings.Repeat(" ", min(n, 256))
+		}
+		return " " // any other movement or erase
+	})
+	s = escSeq.ReplaceAllString(s, "")
+	return strings.ReplaceAll(s, "\r", "\n")
+}

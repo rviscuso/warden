@@ -33,8 +33,6 @@ var (
 	ComposeTimeout = 5 * time.Minute
 	ChildWait      = 10 * time.Second // for the container's main process to appear
 	ChildPoll      = 200 * time.Millisecond
-	URLWait        = 60 * time.Second // for the Remote Control URL in the log
-	URLPoll        = 2 * time.Second
 )
 
 // AgentName is the controller's agent home under <share>/agents/.
@@ -347,9 +345,6 @@ func Up(env Env) error {
 		return s.abort(file, err)
 	}
 	c := &state.Controller{AppliedCompose: string(b), AppliedAt: env.Now().UTC(), ProxyID: ids[0], ControllerID: ids[1]}
-	if old := s.st.Controller; old != nil && old.ControllerID == ids[1] && old.RemoteControlURL != "" {
-		c.RemoteControlURL, c.URLFoundAt = old.RemoteControlURL, old.URLFoundAt // the same container: its URL
-	}
 	s.st.Controller = c
 	if err := s.save(); err != nil {
 		return s.abort(file, err)
@@ -367,36 +362,21 @@ func Up(env Env) error {
 	}
 	fmt.Fprintln(env.Stdout, "Verified warden-proxy and warden-controller: your UID and GID, no capabilities, no new privileges.")
 
-	if c.RemoteControlURL != "" {
-		fmt.Fprintf(env.Stdout, "Remote Control: %s (the controller wasn't recreated)\n", c.RemoteControlURL)
-		return nil
-	}
-	url, log, err := s.waitURL()
-	if err != nil {
-		if env.Ctx.Err() != nil {
-			return fail("run warden status to look for the URL again, or warden down to stop",
-				"interrupted while waiting for the Remote Control URL; the containers are verified and still running")
-		}
-		return err
-	}
-	if url == "" {
-		fmt.Fprintf(env.Stderr, "Claude Code hasn't started Remote Control within %v.\n%s", URLWait, LoginSteps)
-		if lines := lastLines(log, 20); len(lines) > 0 {
-			fmt.Fprintln(env.Stderr, "\nNot a first run? The controller's last log lines:")
-			for _, l := range lines {
-				fmt.Fprintf(env.Stderr, "  %s\n", l)
-			}
-		}
-		return fail("follow the steps above, or run `warden down` to stop",
-			"waiting for you to log in to Claude Code; the containers are verified and still running")
-	}
-	t := env.Now().UTC()
-	c.RemoteControlURL, c.URLFoundAt = url, &t
-	if err := s.save(); err != nil {
-		return err
-	}
-	fmt.Fprintf(env.Stdout, "Remote Control: %s\n", url)
+	sessionNote(env.Stdout, cfg.Controller.RemoteControlName)
 	return nil
+}
+
+// sessionNote says where Claude Code's session shows up. Warden can't read
+// the Remote Control URL: Docker's log driver keeps a line until its
+// newline, and Claude Code's full-screen interface never prints one. name
+// is the Remote Control name, or "" when the config couldn't be loaded.
+func sessionNote(w io.Writer, name string) {
+	session := "Its session"
+	if name != "" {
+		session = fmt.Sprintf("Its session %q", name)
+	}
+	fmt.Fprintf(w, "Claude Code is running. %s appears in the Claude app and at claude.ai/code.\n", session)
+	fmt.Fprintln(w, "Not there? Run docker attach warden-controller to see Claude Code (detach with Ctrl-P then Ctrl-Q): on a first run it waits for you to log in.")
 }
 
 // abort handles a failure after up -d was invoked and before verification
@@ -492,65 +472,6 @@ func (s *session) verify(name string) error {
 	return last
 }
 
-// startedAt is the controller's .State.StartedAt, checked to be a time.
-func (s *session) startedAt() (string, error) {
-	out, err := s.docker(s.env.Ctx, "inspect", "--type", "container", "--format", "{{.State.StartedAt}}", ControllerName)
-	if err != nil {
-		return "", err
-	}
-	t := strings.TrimSpace(string(out))
-	if _, err := time.Parse(time.RFC3339Nano, t); err != nil {
-		return "", fmt.Errorf("unexpected start time for %s: %q", ControllerName, t)
-	}
-	return t, nil
-}
-
-// readURL reads the controller's log since the container started, so a
-// URL from an earlier run can never match, and finds the URL in it.
-func (s *session) readURL(since string) (string, []byte, error) {
-	out, errOut, code, err := s.r.Run(s.env.Ctx, []string{"logs", "--since", since, ControllerName}, nil)
-	if err != nil {
-		return "", nil, err
-	}
-	if code != 0 {
-		return "", nil, fmt.Errorf("docker logs %s exited %d: %s", ControllerName, code, strings.TrimSpace(string(errOut)))
-	}
-	log := append(out, errOut...)
-	url, _ := FindURL(log)
-	return url, log, nil
-}
-
-// waitURL polls the controller's log for the Remote Control URL. It
-// returns "" and the last log when the wait ends without one.
-func (s *session) waitURL() (string, []byte, error) {
-	since, err := s.startedAt()
-	if err != nil {
-		return "", nil, err
-	}
-	var log []byte
-	for i := 0; i <= int(URLWait/URLPoll); i++ {
-		if i > 0 {
-			s.env.Sleep(URLPoll)
-		}
-		url, l, err := s.readURL(since)
-		if err != nil {
-			return "", nil, err
-		}
-		if log = l; url != "" {
-			return url, log, nil
-		}
-		up, _, err := s.running(ControllerName)
-		if err != nil {
-			return "", nil, err
-		}
-		if !up {
-			fmt.Fprintf(s.env.Stderr, "%s stopped.\n", ControllerName)
-			break
-		}
-	}
-	return "", log, nil
-}
-
 // Down stops and removes Warden's containers and networks, never volumes.
 func Down(env Env) error {
 	s, err := open(env, false)
@@ -590,12 +511,10 @@ type StatusReport struct {
 		Socket string `json:"socket"`
 	} `json:"daemon"`
 	Containers []ContainerStatus `json:"containers"`
-	URL        string            `json:"remote_control_url,omitempty"`
-	URLFoundAt *time.Time        `json:"url_found_at,omitempty"`
 	Incident   string            `json:"incident,omitempty"` // evidence of a failed verification
 }
 
-// Status reports the pin, both containers and the last URL.
+// Status reports the pin and both containers.
 func Status(env Env, jsonOut bool) error {
 	s, err := open(env, false)
 	if err != nil {
@@ -605,7 +524,6 @@ func Status(env Env, jsonOut bool) error {
 	rep.Daemon.ID, rep.Daemon.Socket = s.st.Daemon.ID, s.st.Daemon.Socket
 	c := s.st.Controller
 	if c != nil {
-		rep.URL, rep.URLFoundAt = c.RemoteControlURL, c.URLFoundAt
 		rep.Incident = c.Incident
 	}
 	for _, name := range []string{ProxyName, ControllerName} {
@@ -617,27 +535,6 @@ func Status(env Env, jsonOut bool) error {
 			cs.Recorded = (name == ProxyName && cs.ID == c.ProxyID) || (name == ControllerName && cs.ID == c.ControllerID)
 		}
 		rep.Containers = append(rep.Containers, cs)
-	}
-	// After a first login the URL appears in the log: one look, exactly as up
-	// does it, for the controller up started, and it's recorded.
-	if c.Running() && c.RemoteControlURL == "" && len(rep.Containers) == 2 &&
-		rep.Containers[1].Recorded && rep.Containers[1].State == "running" {
-		since, err := s.startedAt()
-		if err != nil {
-			return err
-		}
-		url, _, err := s.readURL(since)
-		if err != nil {
-			return err
-		}
-		if url != "" {
-			t := env.Now().UTC()
-			c.RemoteControlURL, c.URLFoundAt = url, &t
-			if err := s.save(); err != nil {
-				return err
-			}
-			rep.URL, rep.URLFoundAt = url, &t
-		}
 	}
 	if jsonOut {
 		enc := json.NewEncoder(env.Stdout)
@@ -659,15 +556,13 @@ func Status(env Env, jsonOut bool) error {
 	if rep.Incident != "" {
 		fmt.Fprintf(env.Stdout, "\nIncident: a post-start verification failed; the stopped containers are kept. Evidence: %s\nInspect them, then run warden down.\n", rep.Incident)
 	}
-	if rep.URL != "" {
-		fmt.Fprintf(env.Stdout, "\nLast Remote Control URL: %s (found %s)\n", rep.URL, rep.URLFoundAt.Format(time.RFC3339))
-	} else {
-		fmt.Fprintln(env.Stdout, "\nNo Remote Control URL recorded.")
-		// Warden's own controller is running without a URL: most likely
-		// Claude Code is waiting for the first login.
-		if len(rep.Containers) == 2 && rep.Containers[1].Recorded && rep.Containers[1].State == "running" && rep.Incident == "" {
-			fmt.Fprint(env.Stdout, LoginSteps)
+	if len(rep.Containers) == 2 && rep.Containers[1].Recorded && rep.Containers[1].State == "running" && rep.Incident == "" {
+		name := ""
+		if s.cfg != nil {
+			name = s.cfg.Controller.RemoteControlName
 		}
+		fmt.Fprintln(env.Stdout)
+		sessionNote(env.Stdout, name)
 	}
 	return nil
 }
@@ -775,18 +670,3 @@ func (s *session) incident(ctx context.Context, file string, verr error) error {
 	return fail("inspect the stopped containers (docker inspect warden-proxy warden-controller) and "+path+", then run warden down",
 		"%v", verr)
 }
-
-// LoginSteps is what up prints when no Remote Control URL appears: on a
-// first run, Claude Code is waiting for a login that only the user can do.
-const LoginSteps = `On a first run, Claude Code is waiting for you to log in:
-  1. Run: docker attach warden-controller
-     (if the screen is blank, press Enter)
-  2. Answer Claude Code's first-run questions. Log in with your Claude account
-     (claude.ai subscription): Remote Control doesn't work with an API key.
-  3. Open the login link in any browser, sign in, and paste the code back.
-  4. When Remote Control has started, detach with Ctrl-P then Ctrl-Q.
-     Don't press Ctrl-C: it stops Claude Code.
-  5. Run: warden status
-     (it prints the Remote Control URL)
-The login is kept in Warden's agent home, so later runs of warden up skip this.
-`
