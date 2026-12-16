@@ -193,12 +193,17 @@ No firewall, no root entrypoint: egress control lives in the network, not in the
 
 **Signing in**
 
-Remote Control needs a claude.ai login; API keys and long-lived tokens can't start it. `up`
-checks the login with Claude Code's `claude auth status` in a throwaway container with the
-same hardening and network as the controller and the agent home mounted. If there is no
-valid login, it runs `claude auth login` there with the user's terminal attached: the user
-signs in in their own browser. Claude Code keeps the login in the agent home, so later `up`
-runs skip the step until it expires; `warden login` repeats it on demand.
+The controller runs Claude Code as a Remote Control server (`claude remote-control`): the user
+works from the Claude app or claude.ai/code, and each extra session gets its own git worktree
+inside the workspace. It needs a claude.ai login; API keys and long-lived tokens can't start it.
+
+`up` checks the login with Claude Code's `claude auth status` in a throwaway container with the
+same hardening as the controller, an identical proxy and the agent home mounted. If there is no
+valid login, it offers to sign in there with the user's terminal attached: the user signs in in
+their own browser, then answers Claude Code's own questions about trusting the workspace and
+enabling Remote Control. Warden never answers them for the user. Claude Code keeps the answers and
+the login in the agent home, so later `up` runs skip the step until the login expires;
+`warden login` repeats it on demand.
 
 ## 7. Network
 

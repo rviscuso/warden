@@ -16,7 +16,7 @@ warden up                           start the proxy and the controller (asks y/N
 warden down                         stop and remove them (agent home and workspace are kept)
 warden status   [--json]            daemon pin, container states
 warden logs     proxy|controller [-n N]
-warden attach                       connect your terminal to Claude Code (detach: Ctrl-P Ctrl-Q)
+warden login                        sign in to Claude and answer its first-run questions
 warden egress   list|allow H...|remove H...|open|reset   the allowlist (phase 1b; changes ask y/N)
 warden proxy    [flags]             the egress proxy itself; runs inside the proxy container
 warden probe    [flags]             the canary probe; runs inside the canary container
@@ -172,7 +172,7 @@ Order:
 8. **Checks**: every check and the canary, then the daemon pin, as in a normal `init`.
 
 **Summary output** (guided, and any `init` on a terminal): one line per group, in the order
-`config` (`config.valid`, `workspace.valid`), `host`, `daemon`, `canary`; for example
+`config` (`config.valid`, `workspace.valid`, `workspace.git`), `host`, `daemon`, `canary`; for example
 `✓ host     7 passed` or `✗ canary   1 failed, 15 passed`. Every failing or warning check is then
 printed in full with its fix. On success: `All checks passed. Pinned daemon <id> at <socket>.` and
 `Next: warden up`.
@@ -273,6 +273,7 @@ no special privileges and no network:
     "image": "sha256:…",
     "workspace": "/home/alice/code/myrepo",
     "remote_control_name": "warden",
+    "max_sessions": 2,
     "resources": { "memory_mb": 1536, "cpus": 1.5, "pids": 512 }
   }
 }
@@ -305,7 +306,9 @@ Validation (each rule has a failing test):
   - duplicate entries are an error;
 - `egress.allow_all` (phase 1b) is optional, a boolean, default `false`; `warden egress open` sets it and `warden egress reset` clears it (`docs/phase-1b.md`);
 - `remote_control_name` must match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`: it is the argument after
-  `claude --remote-control`, so it never starts with `-` (a flag) or `.`;
+  `claude remote-control --name`, so it never starts with `-` (a flag) or `.`;
+- `max_sessions` is optional, 1 to 8, default 2: how many Claude Code sessions run at once. They
+  share the container's `resources` and the user's Claude plan limits;
 - resources: `memory_mb` 256 to 65536; `cpus` 0.25 to 64 (fractions allowed); `pids` 64 to 32768;
 - `workspace` must be an absolute path.
 
@@ -542,6 +545,7 @@ otherwise exit 0 (warnings don't change the exit code).
 |---|---|---|
 | config.valid | `config.json` exists and passes every config rule | fail, with each error |
 | workspace.valid | The workspace passes mount validation | fail, naming the rule |
+| workspace.git | The workspace is the root of a git repository: `<workspace>/.git` is a real directory (`lstat`), not a file or a symlink. Warden never runs git to find out | fail: "point controller.workspace at the repository itself, or run git init in it" |
 
 **Host**
 
@@ -733,9 +737,9 @@ Precisely (decided in the M5 review):
    - the two networks;
    - the proxy service (see above);
    - the controller service, container name `warden-controller`: the workspace bind-mounted at
-     `/workspace` and the agent home at `/home/agent`; `tty: true`, `stdin_open: true`; network
-     `warden-sandbox` only; command `claude --remote-control <remote_control_name>`; hardening from
-     `internal/hardening`; no ports; no restart policy; `depends_on` the proxy.
+     `/workspace` and the agent home at `/home/agent`; no terminal and no stdin; network
+     `warden-sandbox` only; command `claude remote-control` (see "Server mode" below); hardening
+     from `internal/hardening`; no ports; no restart policy; `depends_on` the proxy.
    - Controller environment is fixed, not configurable:
      `HTTPS_PROXY` and `https_proxy` (both set, since some tools read only one) `=http://warden-proxy:3128`, `CLAUDE_CONFIG_DIR=/home/agent/.claude`,
      `DISABLE_AUTOUPDATER=1`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `DISABLE_TELEMETRY=1`,
@@ -746,20 +750,22 @@ Precisely (decided in the M5 review):
    `docker inspect`, find the main process (the child of the container's init), and read
    `/proc/<pid>/status` on the host. `Uid` and `Gid` must equal the user's, `CapEff` and `CapBnd` must
    be zero, and `NoNewPrivs` must be 1. If not, stop everything and fail.
-7. Say where the session appears, and exit 0 (see "Session" below). Warden doesn't read the
-   Remote Control URL.
+7. Check that Claude Code is still running, say where the sessions appear, and exit 0 (see
+   "Session" below). Warden doesn't read the Remote Control URL.
 
 `down`: `docker compose -p warden down` (never `-v`). `status`: daemon pin, container states, image,
-start time, and where the session appears while Warden's controller runs. `logs proxy|controller`: the last N lines of that container's log.
+start time, and where the sessions appear while Warden's controller runs. `logs proxy|controller`: the last N lines of that container's log.
 
 Precisely (decided in the M6 review):
 
 - **One proxy definition.** `controller.ProxyService` builds the proxy service; `up` and the canary
   both use it, so the canary's proxy is the one `up` runs by construction (only the names differ).
-- **The controller service:** `entrypoint: ["claude"]`, `command: ["--remote-control", <name>]`
-  (`entrypoint` is required in every service since M4; `claude` is on the image's `PATH`). The
-  workspace bind is the path `mounts.ValidateWorkspace` resolved, never the configured string.
-  `compose.Validate` allows `tty` and `stdin_open`, and only with the value `true`.
+- **The controller service:** `entrypoint: ["claude"]`, `command: ["remote-control", "--name",
+  <name>, "--spawn=worktree", "--capacity", <max_sessions>]` (`entrypoint` is required in every
+  service since M4; `claude` is on the image's `PATH`). The workspace bind is the path
+  `mounts.ValidateWorkspace` resolved, never the configured string. It sets neither `tty` nor
+  `stdin_open`; `compose.Validate` allows them (only with the value `true`) on the `login` service
+  alone.
 - **The proxy binary** is `init`'s verified copy, found with `wardenbin.Find`: `up` never installs
   it and fails with "run warden init" if it's missing.
 - **`up` runs every check first, the canary included**, exactly as `check` does, read-only, before
@@ -804,8 +810,8 @@ Precisely (decided in the M6 review):
   command itself.
 - **An interrupt during the apply** (SIGINT or SIGTERM, from the `y` on) is handled the same way:
   during `up -d` or during verification it stops what was started and exits 1, and is never
-  recorded as an incident. After verification has passed, an interrupt only ends the wait for the
-  URL: the containers are verified and keep running, and the message says to run `warden status`
+  recorded as an incident. After verification has passed, an interrupt only ends the wait
+  described under "Session": the containers are verified and keep running, and the message says to run `warden status`
   or `warden down`.
 - **Post-start verification**, for `warden-proxy` and `warden-controller`:
   - `docker inspect --format '{{.State.Running}} {{.State.Pid}}'` must be `true` and a PID > 0;
@@ -827,36 +833,73 @@ Precisely (decided in the M6 review):
   - While an incident is recorded, `up` refuses, with the fix: inspect the containers and the
     incident file, then `warden down`. `down` removes the containers as usual and clears the
     incident.
-- **Session.** After verification `up` prints `Claude Code is running. Its session "<name>"
-  appears in the Claude app and at claude.ai/code.` and `Not there? Run warden attach to see Claude Code: on a first
-  run it waits for you to log in.`, then exits 0. Warden doesn't read the
-  Remote Control URL (changed after the first live runs). Docker's `json-file` log driver keeps a
-  line until its newline, and Claude Code's full-screen interface never prints one, so the log
-  stays empty while Remote Control runs. The session appears in the Claude app either way, and
-  Warden can't tell whether Claude Code is logged in.
+- **Server mode** (replaces `claude --remote-control`, after the first live runs). The controller
+  runs `claude remote-control`: a server with no chat screen, whose sessions the user drives from
+  the Claude app or claude.ai/code. Each is a full Claude Code session inside the sandbox.
+  - **Worktrees.** The server starts one session in `/workspace` itself. Each further session, up
+    to `max_sessions` in total, gets its own git worktree under `/workspace/.claude/worktrees/`, on
+    its own branch, so two sessions don't edit the same files. They share `/workspace/.git`. That
+    is why the workspace must be a repository root (`workspace.git`).
+  - **No terminal.** A question nobody has answered then ends the server with an error, where with
+    a terminal it would wait forever in a container that looks healthy. Fail closed.
+  - **Restarts.** Per Claude Code's documentation, the server exits after about 10 minutes without
+    network, and starting it again within about four hours brings its sessions back. Warden doesn't
+    restart it (no restart policy): `status` shows it exited, and `warden up` starts it again.
+  - Warden doesn't set a permission mode. Claude Code's own default applies, and its permission
+    questions are answered in the app.
+- **Session.** After verification `up` waits 10 s, then requires the recorded controller to be
+  running still.
+  - Running: it prints `Claude Code is running. Its sessions appear in the Claude app and at
+    claude.ai/code, starting with "<name>".` and exits 0. That proves the server started and didn't
+    give up; it doesn't prove that it is connected, and the message doesn't claim it.
+  - Exited: it prints the last 20 lines of the controller's log (through `controller.StripTerminal`
+    and `termsafe`), stops the project as in "A failure before verification", and exits 1 with the
+    fix: run `warden login` if the log asks for a login, for trust in `/workspace` or to enable
+    Remote Control. It isn't an incident.
+- **Signing in (`warden login`).** Claude Code needs three things from the user, once: a claude.ai
+  login, trust in `/workspace`, and a yes to "Enable Remote Control?". It keeps all three in the
+  agent home. There is no documented flag that accepts the last two, and Warden doesn't answer them
+  for the user.
+  - **Where:** a separate compose project, `warden-login`, with its own networks and its own proxy
+    from `controller.ProxyService`, as the canary has. Its one other service, `login`, has the
+    controller's image, mounts, environment and hardening, plus `tty` and `stdin_open`. It publishes
+    no ports.
+  - **Login check:** `claude auth status`, without a terminal. Exit 0 with `"loggedIn": true` and
+    `"authMethod": "claude.ai"` is signed in; exit 1 with `"loggedIn": false` is not. Anything else
+    is an error, never "signed in".
+  - **`warden login`**: stdin and stdout must be a terminal. It runs every check first, as `up`
+    does, then:
+    1. `claude auth login`, on the user's terminal. The user opens the link in their own browser.
+    2. The login check, which must now say signed in.
+    3. `claude remote-control` with the controller's own flags plus `--no-create-session-in-dir`,
+       on the user's terminal, so Claude Code asks its two questions. Warden first prints:
+       `Answer Claude Code's questions with y. When it shows a link, press Ctrl-C.`
+    4. The project is removed with `docker compose -p warden-login down` (never `-v`), also after a
+       failure or an interrupt.
+  - It refuses while the controller is running ("run warden down first"): two servers in one
+    directory would share one record of their sessions.
+  - **`up`** runs the login check after its other checks and before it shows the compose file. Not
+    signed in: on a terminal it asks `Sign in to Claude now? [y/N]` and on `y` runs the steps above;
+    otherwise it exits 1 with the fix `warden login`. The login check can't see the two questions;
+    if they are unanswered, the server exits and "Session" above reports it.
+  - While Claude Code has the terminal, its output reaches it unfiltered. Afterwards Warden writes
+    `controller.TerminalReset`, as `warden attach` did.
 - **`status [--json]`:** the pin (if it fails: printed, exit 1, nothing else queried); for each of
   `warden-proxy` and `warden-controller`: state (or `not found`), image, start time, ID, and whether
   the ID is the one Warden recorded ("not started by Warden" otherwise); a recorded incident; and,
-  while the recorded controller is running with no incident, the same two session lines as `up`
+  while the recorded controller is running with no incident, the same session line as `up`
   (without the name if the config can't be loaded). Containers not running is not a failure: exit 0.
 - **`down`:** pin check, then `docker compose -p warden down` (5 minutes; never `-v`, never `-f`).
   The container IDs and any incident are cleared from state; the last applied file is kept
   (the next `up` diffs against it).
 - **`logs proxy|controller [-n N]`:** pin check, then `docker logs --tail N <container>`, stdout to
   stdout and stderr to stderr. A non-zero docker exit is exit 1.
-- **`attach`** (added after the first live runs): stdin and stdout must be a terminal. It refuses
-  during an incident, when no controller is recorded, and when `warden-controller` isn't the
-  recorded container or isn't running. Then it runs `docker attach --detach-keys ctrl-p,ctrl-q
-  <recorded ID>` on the terminal itself, with no timeout. The detach keys are set explicitly so a
-  Docker config can't change them. When docker returns, it writes `controller.TerminalReset`,
-  which switches off mouse reporting, focus reporting and bracketed paste and shows the cursor.
-  Claude Code leaves those modes on when you detach, and the terminal then prints garbage. docker
-  exits 1 on a detach as well, so its exit code is ignored. A controller still running is exit 0
-  ("Detached"); one that stopped is exit 1, with the fix `warden up`.
+- **`attach` is removed.** Server mode has no chat to attach to. `warden logs controller` shows what
+  the server prints.
 - **Container output is never printed raw** (`DESIGN.md` §2: the agent controls what its container
-  prints). `logs` and the process names in a failed
+  prints). `logs`, the log lines `up` prints and the process names in a failed
   verification all go through `internal/termsafe`: every control character except newline and tab
-  is removed. The controller's log is a TTY log, so its escape sequences are removed whole first
+  is removed. The controller's log can carry escape sequences, so they are removed whole first
   (`controller.StripTerminal`, CR LF as one newline) and it reads as text rather than as `[31m`
   leftovers; `termsafe` then removes whatever that one pass left. There is no raw mode:
   `docker logs warden-controller` is the raw log, for a user who wants it.
@@ -872,7 +915,8 @@ Precisely (decided in the M6 review):
 - **Live test** (`TestUpDown`): with `CONTROLLER_IMAGE` given to `e2e.sh`, `warden up` with `y`,
   post-start verification must pass, `check` must pass while up, `status` must show both running,
   then `warden down` must leave no `warden-*` container or network. `up` must exit 0 after
-  verification and print the session lines, logged in or not. It reports SKIP without
+  verification and print the session line if the agent home is signed in and set up; otherwise it
+  must exit 1 naming `warden login` and leave nothing running. It reports SKIP without
   `CONTROLLER_IMAGE`, and also if any `warden-*` container or network already exists: `up` uses the
   real project name, so the test never touches a Warden that is up. Its containers are recorded
   for the script's trap and `down` always runs at the end.
@@ -959,7 +1003,7 @@ on the host with Docker access, which is root-equivalent.
 5. Reference controller image in `images/controller/`.
 6. Controller: `up` (with approval prompt, post-start verification), `down`, `status`, `logs`.
 7. Guided `init` (interactive only on a terminal): workspace creation with `git init`, the runtime image pinned in code and pulled on approval, the reference controller image built from the binary on approval.
-8. Claude sign-in on `up`, `warden login`, pre-seeded first-run settings, sign-in state in `status`.
+8. Server mode (`claude remote-control`, `max_sessions`, `workspace.git`), Claude sign-in on `up`, `warden login`, `attach` removed.
 
 ## Done means
 
