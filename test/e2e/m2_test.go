@@ -25,8 +25,10 @@ func TestVersionIsTheTestedCommit(t *testing.T) {
 	out, _, code := s.warden(t, "", "version")
 	t.Logf("warden version:\n%s", out)
 	sha := mustEnv(t, "WARDEN_E2E_SHA")
-	if code != 0 || !strings.Contains(out, "revision: "+sha) || !strings.Contains(out, "modified: false") {
-		t.Fatalf("exit %d, want revision %s and modified: false", code, sha)
+	built := mustEnv(t, "WARDEN_E2E_BUILT")
+	if code != 0 || !strings.Contains(out, "revision:  "+sha) || !strings.Contains(out, "modified:  false") ||
+		!strings.Contains(out, "\n  built:     "+built+"\n") || strings.Contains(out, "committed: unknown") {
+		t.Fatalf("exit %d, want revision %s, modified: false, a commit time and built: %s", code, sha, built)
 	}
 }
 

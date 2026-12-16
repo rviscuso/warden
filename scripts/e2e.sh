@@ -121,7 +121,9 @@ in_go go vet -tags e2e ./test/e2e
 echo "e2e: go test -count=1 ./..."
 in_go go test -count=1 ./...
 echo "e2e: build"
-in_go go build -o /out/warden ./cmd/warden
+# The build time, which Go doesn't record itself; warden version prints it.
+BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+in_go go build -o /out/warden -ldflags "-X github.com/rviscuso/warden/internal/cli.buildTime=$BUILT" ./cmd/warden
 in_go go test -c -tags e2e -o /out/e2e.test ./test/e2e
 grep -c '^require' "$ROOT/src/go.mod" >/dev/null && die "go.mod has require lines"
 
@@ -132,6 +134,7 @@ env \
 	XDG_CONFIG_HOME="$ROOT/config" XDG_STATE_HOME="$ROOT/state" XDG_DATA_HOME="$ROOT/share" \
 	WARDEN_E2E_BIN="$ROOT/out/warden" \
 	WARDEN_E2E_SHA="$SHA" \
+	WARDEN_E2E_BUILT="$BUILT" \
 	WARDEN_E2E_GO_IMAGE="$GO_IMAGE" \
 	WARDEN_E2E_CONTROLLER_IMAGE="$CONTROLLER_IMAGE" \
 	WARDEN_E2E_BUILD="$WARDEN_E2E_BUILD" \

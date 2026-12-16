@@ -32,9 +32,15 @@ You need Go 1.27 or later. Warden has no third-party dependencies, so the build 
 ```
 git clone https://github.com/rviscuso/warden
 cd warden
-CGO_ENABLED=0 go build -o warden ./cmd/warden
+CGO_ENABLED=0 go build -o warden \
+  -ldflags "-X github.com/rviscuso/warden/internal/cli.buildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  ./cmd/warden
 ./warden version
 ```
+
+`warden version` shows the commit, whether the code had uncommitted changes, the commit time
+and the build time. Go doesn't record a build time itself, so the `-ldflags` line sets it. Without
+that line the build still works, and `built` says `unknown`.
 
 Put the binary in a folder you will never use as a workspace, such as `~/.local/bin`. The agent
 can change everything in its workspace, including a `warden` binary stored there.

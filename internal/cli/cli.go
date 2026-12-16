@@ -47,6 +47,7 @@ type env struct {
 	stderr     io.Writer
 	getenv     func(string) string
 	buildInfo  func() (*debug.BuildInfo, bool)
+	buildTime  string // set with -ldflags; see version.go
 	geteuid    func() int
 
 	getuid      func() int
@@ -90,6 +91,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		stderr:     stderr,
 		getenv:     os.Getenv,
 		buildInfo:  debug.ReadBuildInfo,
+		buildTime:  buildTime,
 		geteuid:    os.Geteuid,
 
 		getuid:      os.Getuid,
