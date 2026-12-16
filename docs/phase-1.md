@@ -130,8 +130,11 @@ Order:
      asks for the controller image again. The build directory is always removed.
    - **The contract check** (for a built or an entered image), from `docker image inspect`: `Os`
      `linux` and `Architecture` the host's; `Config.User` set and not root (`0`, `root`, `0:…`,
-     `root:…`); no `Entrypoint` and no `Cmd`; `WorkingDir` `/workspace`; `Env` has
-     `HOME=/home/agent` and `DISABLE_AUTOUPDATER=1`.
+     `root:…`); no `Entrypoint`; `WorkingDir` `/workspace`; `Env` has `HOME=/home/agent` and
+     `DISABLE_AUTOUPDATER=1`. Any `Cmd` is allowed, including one inherited from the base image
+     (Debian's `CMD ["bash"]`, which the reference image inherits): Docker uses an image's `Cmd`
+     only for a container with no entrypoint, and every container Warden runs sets one
+     (`compose.Validate` requires it), so the `Cmd` never runs. The live test proves it.
    - **The reference build record**: after a build passes the contract check, `<state>/reference-image.json`
      (0600, atomic) holds `{image_id, dockerfile_sha256, built_at}`. A later guided `init` offers it as
      the default only if the image is still local, passes the contract check, and
@@ -663,7 +666,9 @@ Precisely (decided in the M5 review):
   is safe on its own). `/home/agent` exists, root-owned 0755: Warden mounts the agent home over it.
 - **`USER 65534:65534`** (nobody), so a plain `docker run` of the image isn't root. Warden always
   passes its own `user`.
-- **No `ENTRYPOINT` or `CMD`.** Warden sets the entrypoint of every service; `claude` is on `PATH`.
+- **No `ENTRYPOINT` or `CMD`** in the Dockerfile. Warden sets the entrypoint of every service;
+  `claude` is on `PATH`. The image still has the `CMD ["bash"]` it inherits from Debian, which the
+  contract check allows (above) because it never runs.
 - **A contract test** (`images/images_test.go`, standard library only) parses the Dockerfile and
   requires each rule above: the base pinned by digest, no `USER root` or `USER 0`, a final non-root
   `USER`, no firewall tools (`iptables`, `nft`, `ufw`), no `sudo`, `setcap` or setuid, no `curl` or
