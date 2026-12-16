@@ -22,6 +22,7 @@ import (
 //
 //	WARDEN_E2E_BIN         the warden binary built from the tested commit
 //	WARDEN_E2E_SHA         the commit being tested
+//	WARDEN_E2E_BUILT       the build time the binary was built with (RFC 3339, UTC)
 //	WARDEN_E2E_GO_IMAGE    the Go build image (pinned by digest, already local)
 //	WARDEN_E2E_CONTROLLER_IMAGE  optional: the controller image to test (already local)
 //	WARDEN_E2E_BUILD       optional: 1 to test the guided init's reference build

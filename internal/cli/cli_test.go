@@ -162,18 +162,49 @@ func TestVersionFromBuildInfo(t *testing.T) {
 		Settings: []debug.BuildSetting{
 			{Key: "vcs.revision", Value: "0123456789abcdef"},
 			{Key: "vcs.modified", Value: "true"},
+			{Key: "vcs.time", Value: "2026-12-16T01:15:55Z"},
 		},
 	}
-	r := runWith(t, nil, bi, "version")
-	want := "warden v0.1.0\n  revision: 0123456789abcdef\n  modified: true\n  go:       go1.27.3\n"
+	r := runWithBuildTime(t, bi, "2026-12-16T09:30:00+01:00", "version")
+	want := "warden v0.1.0\n  revision:  0123456789abcdef\n  modified:  true\n  committed: 2026-12-16T01:15:55Z\n" +
+		"  built:     2026-12-16T08:30:00Z\n  go:        go1.27.3\n"
 	if r.code != ExitOK || r.stdout != want || r.stderr != "" {
 		t.Fatalf("got %+v\nwant stdout %q", r, want)
 	}
 }
 
+// Without the -ldflags build time, the build time is unknown; a value that
+// isn't an RFC 3339 time is never shown as one.
+func TestVersionBuildTime(t *testing.T) {
+	bi := &debug.BuildInfo{GoVersion: "go1.27.3", Main: debug.Module{Version: "v0.1.0"}}
+	for bt, want := range map[string]string{
+		"":                     "  built:     unknown\n",
+		"2026-12-16T08:30:00Z": "  built:     2026-12-16T08:30:00Z\n",
+		"yesterday":            "  built:     unknown (\"yesterday\" is not an RFC 3339 time)\n",
+	} {
+		if r := runWithBuildTime(t, bi, bt, "version"); r.code != ExitOK || !strings.Contains(r.stdout, want) {
+			t.Errorf("build time %q: got %q, want a line %q", bt, r.stdout, want)
+		}
+	}
+}
+
+func runWithBuildTime(t *testing.T, bi *debug.BuildInfo, buildTime string, args ...string) result {
+	t.Helper()
+	var out, errb bytes.Buffer
+	e := &env{
+		stdin: strings.NewReader(""), stdout: &out, stderr: &errb,
+		getenv:    func(string) string { return "" },
+		buildInfo: func() (*debug.BuildInfo, bool) { return bi, bi != nil },
+		buildTime: buildTime,
+		geteuid:   func() int { return euid },
+	}
+	code := run(e, append([]string{"warden"}, args...))
+	return result{code, out.String(), errb.String()}
+}
+
 func TestVersionWithoutBuildInfo(t *testing.T) {
 	r := runCLI(t, "version")
-	want := "warden unknown\n  revision: unknown\n  modified: unknown\n  go:       unknown\n"
+	want := "warden unknown\n  revision:  unknown\n  modified:  unknown\n  committed: unknown\n  built:     unknown\n  go:        unknown\n"
 	if r.code != ExitOK || r.stdout != want {
 		t.Fatalf("got %+v", r)
 	}
@@ -182,7 +213,7 @@ func TestVersionWithoutBuildInfo(t *testing.T) {
 func TestVersionWithoutVCS(t *testing.T) {
 	bi := &debug.BuildInfo{GoVersion: "go1.27.3", Main: debug.Module{Version: "(devel)"}}
 	r := runWith(t, nil, bi, "version")
-	if !strings.Contains(r.stdout, "warden (devel)\n  revision: unknown\n  modified: unknown\n") {
+	if !strings.Contains(r.stdout, "warden (devel)\n  revision:  unknown\n  modified:  unknown\n  committed: unknown\n") {
 		t.Fatalf("got %q", r.stdout)
 	}
 }

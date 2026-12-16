@@ -31,7 +31,11 @@ Exit codes: 0 success, 1 a check failed or the operation failed, 2 usage error.
 - `warden proxy --help` works without `WARDEN_ROLE`; only running the proxy requires it.
 - A command whose milestone hasn't landed yet prints `not implemented` to stderr and exits 1.
 - `warden version` reads Go's embedded build info (`runtime/debug.ReadBuildInfo`): the module
-  version, `vcs.revision` and `vcs.modified`. No `-ldflags`.
+  version, `vcs.revision`, `vcs.modified` and `vcs.time` (printed as `committed`, in UTC). It also
+  prints `built`, the build time, which Go doesn't record (builds are reproducible): the build sets
+  it with `-ldflags "-X github.com/rviscuso/warden/internal/cli.buildTime=<RFC 3339 time>"`, the one
+  `-ldflags` use (decided in review). Without it, or with a value that isn't an RFC 3339 time,
+  `built` says `unknown`. The README's build command and `scripts/e2e.sh` set it.
 - Every command except `version` and `--help` refuses to run as root (effective UID 0), at
   startup, before touching anything.
 
