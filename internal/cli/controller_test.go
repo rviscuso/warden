@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/rviscuso/warden/images"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/rviscuso/warden/images"
 	"github.com/rviscuso/warden/internal/checks/checkstest"
 	"github.com/rviscuso/warden/internal/controller"
 	"github.com/rviscuso/warden/internal/docker"
@@ -795,5 +796,85 @@ func TestAttachRefusesDuringAnIncident(t *testing.T) {
 	r := h.run("attach")
 	if r.code != ExitFail || !strings.Contains(r.stderr, "a post-start verification failed") || h.called(attachArgs...) {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
+	}
+}
+
+// withPorts declares two ports in the host's config and gives host.ports a
+// listener that answers listen with err (nil: the port is free).
+func (h *host) withPorts(listenErr error) {
+	h.t.Helper()
+	p := filepath.Join(h.configDir(), "config.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	cfg := strings.Replace(string(b), `"remote_control_name": "warden",`,
+		`"remote_control_name": "warden", "ports": [{"port": 3000}, {"port": 5173, "host_port": 8080}],`, 1)
+	if cfg == string(b) {
+		h.t.Fatal("no remote_control_name line to extend")
+	}
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	h.envHook = func(e *env) {
+		e.hostListen = func(network, address string) (net.Listener, error) {
+			if network != "tcp" || !strings.HasPrefix(address, "127.0.0.1:") {
+				return nil, fmt.Errorf("listen %s %s: want tcp on 127.0.0.1", network, address)
+			}
+			if listenErr != nil {
+				return nil, listenErr
+			}
+			return net.Listen("tcp", "127.0.0.1:0")
+		}
+	}
+}
+
+func TestUpAndStatusPrintPortURLs(t *testing.T) {
+	h := upHost(t)
+	h.withPorts(nil)
+	r := h.run("up")
+	if r.code != ExitOK {
+		t.Fatalf("up: %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	applied, _ := os.ReadFile(h.composeFile())
+	if strings.Count(string(applied), `"host_ip": "127.0.0.1"`) != 2 || !strings.Contains(string(applied), "--forward") {
+		t.Errorf("applied:\n%s", applied)
+	}
+	urls := "Port 3000: http://warden.localhost:3000\nPort 5173: http://warden.localhost:8080\n" + controller.PortsReminder + "\n"
+	if !strings.Contains(r.stdout, "no new privileges.\n"+urls) {
+		t.Errorf("up's port URLs:\n%s", r.stdout)
+	}
+
+	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
+	if r := h.run("status"); r.code != ExitOK || !strings.Contains(r.stdout, "\n\n"+urls) {
+		t.Errorf("status: %d\n%s", r.code, r.stdout)
+	}
+	r = h.run("status", "--json")
+	var rep controller.StatusReport
+	if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil {
+		t.Fatal(err)
+	}
+	want := []controller.PortURL{{Port: 3000, HostPort: 3000, URL: "http://warden.localhost:3000"}, {Port: 5173, HostPort: 8080, URL: "http://warden.localhost:8080"}}
+	if fmt.Sprint(rep.Ports) != fmt.Sprint(want) {
+		t.Errorf("JSON ports %+v", rep.Ports)
+	}
+
+	// A proxy that isn't the one up started: its ports aren't Warden's.
+	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(strings.Repeat("3", 64), "running", images.RuntimeImage)})
+	if r := h.run("status"); strings.Contains(r.stdout, "warden.localhost") {
+		t.Errorf("ports printed for another proxy:\n%s", r.stdout)
+	}
+}
+
+func TestUpStopsWhenAHostPortIsBusy(t *testing.T) {
+	h := upHost(t)
+	h.withPorts(errors.New("bind: address already in use"))
+	r := h.run("up")
+	if r.code != ExitFail || !strings.Contains(r.stdout, "host.ports") || !strings.Contains(r.stdout, "in use: 127.0.0.1:3000") {
+		t.Fatalf("up: %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	if h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
+		t.Error("up applied with a busy host port")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -88,6 +89,8 @@ type Env struct {
 	Ctx       context.Context
 	// Canary is what the canary touches on the host besides Docker.
 	Canary CanaryEnv
+	// HostListen opens a listener on the host, for host.ports.
+	HostListen func(network, address string) (net.Listener, error)
 }
 
 // Report is the outcome of a run, plus what init needs to pin the daemon.
@@ -146,6 +149,9 @@ func Run(env Env) *Report {
 		r.daemonPin()
 	}
 	r.sharedMounts()
+	if env.Mode == ModeCheck {
+		r.hostPorts()
+	}
 	r.canary()
 	return r.rep
 }
@@ -635,6 +641,106 @@ func (r *run) daemonPin() {
 		return
 	}
 	r.pass(id, title, "pinned "+st.Daemon.ID)
+}
+
+// ---- declared ports ----
+
+// hostPorts checks that every declared host port is free on 127.0.0.1:
+// Warden listens on it and closes. A port that's taken passes only if
+// Warden's own running proxy, by the container ID up recorded, publishes it
+// there.
+func (r *run) hostPorts() {
+	const id, title = "host.ports", "declared host ports are free on 127.0.0.1"
+	if !r.need(id, title, "config.valid") {
+		return
+	}
+	ports := r.rep.Config.Controller.Ports
+	if len(ports) == 0 {
+		r.pass(id, title, "no ports declared")
+		return
+	}
+	if r.env.HostListen == nil {
+		r.fail(id, title, "cannot test the ports: no listener", "")
+		return
+	}
+	var own map[int]bool
+	var free, held, busy []string
+	for _, p := range ports {
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(p.HostPort))
+		ln, err := r.env.HostListen("tcp", addr)
+		if err == nil {
+			ln.Close()
+			free = append(free, addr)
+			continue
+		}
+		if own == nil {
+			var oerr error
+			if own, oerr = r.ownPublished(); oerr != nil {
+				r.fail(id, title, addr+" is in use, and Warden's own proxy can't be checked: "+oneLine(oerr), "")
+				return
+			}
+		}
+		if own[p.HostPort] {
+			held = append(held, addr)
+			continue
+		}
+		busy = append(busy, addr+" ("+oneLine(err)+")")
+	}
+	if len(busy) > 0 {
+		r.fail(id, title, "in use: "+strings.Join(busy, "; "),
+			"stop what listens there, or choose another host_port in controller.ports")
+		return
+	}
+	detail := ""
+	if len(free) > 0 {
+		detail = "free: " + strings.Join(free, ", ")
+	}
+	if len(held) > 0 {
+		if detail != "" {
+			detail += "; "
+		}
+		detail += "held by Warden's running proxy: " + strings.Join(held, ", ")
+	}
+	r.pass(id, title, detail)
+}
+
+// ownPublished returns the host ports Warden's running proxy (by the
+// container ID up recorded) publishes on 127.0.0.1. No running record:
+// none.
+func (r *run) ownPublished() (map[int]bool, error) {
+	out := map[int]bool{}
+	st, err := state.Load(r.env.Dirs.StateFile())
+	if errors.Is(err, fs.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !st.Controller.Running() {
+		return out, nil
+	}
+	if s := r.status["daemon.reachable"]; s != Pass {
+		return nil, errors.New("the daemon isn't reachable")
+	}
+	b, err := r.docker("inspect", "--type", "container", "--format", "{{json .NetworkSettings.Ports}}", st.Controller.ProxyID)
+	if err != nil {
+		return nil, err
+	}
+	var bindings map[string][]struct {
+		HostIP   string `json:"HostIp"`
+		HostPort string `json:"HostPort"`
+	}
+	if err := json.Unmarshal(b, &bindings); err != nil {
+		return nil, fmt.Errorf("unexpected docker inspect output: %v", err)
+	}
+	for _, bs := range bindings {
+		for _, bd := range bs {
+			if n, err := strconv.Atoi(bd.HostPort); err == nil && bd.HostIP == "127.0.0.1" {
+				out[n] = true
+			}
+		}
+	}
+	return out, nil
 }
 
 // ---- shared mounts ----

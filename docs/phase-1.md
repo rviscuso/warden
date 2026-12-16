@@ -56,7 +56,7 @@ Exit codes: 0 success, 1 a check failed or the operation failed, 2 usage error.
    change: it prints the old and new values and asks `Re-pin to the new daemon? [y/N]` (on stderr).
    Anything but `y` keeps the old pin and exits 1. This happens only after every other check passes.
 
-`check` runs the same checks plus `controller.image` and `daemon.pin`, read-only: it creates nothing, and fails with
+`check` runs the same checks plus `controller.image`, `daemon.pin` and `host.ports`, read-only: it creates nothing, and fails with
 "run warden init" if a directory or the state file is missing. It writes nothing.
 
 `state.json` (0600, written atomically) holds:
@@ -263,8 +263,9 @@ with the `warden` binary mounted read-only: busybox, pinned by digest in code
 (`images.RuntimeImage`), with no config field (since M7).
 
 There is no UID field: the agent always runs as the invoking user's UID and GID, taken at runtime.
-There is no field for privileged mode, capabilities, host namespaces, devices, extra mounts, ports
-or the Docker socket. That is the point.
+There is no field for privileged mode, capabilities, host namespaces, devices, extra mounts
+or the Docker socket. That is the point. The only ports are `controller.ports` (phase 1b, see
+`docs/phase-1b.md`): published by the proxy, on `127.0.0.1` only.
 
 Validation (each rule has a failing test):
 - unknown fields anywhere → error;
@@ -385,8 +386,9 @@ Precisely:
   256 MiB, 0.5 CPU and 128 PIDs.
 - Compose files are produced only by `compose.Render` (`internal/compose`), which marshals the typed
   file and then runs `compose.Validate` on the bytes it will hand to Docker. The typed service has no
-  field for privileged mode, capabilities to add, devices, host namespaces, ports or arbitrary
-  volumes. `Validate` checks the rendered JSON against an allowlist of keys and the exact hardened
+  field for privileged mode, capabilities to add, devices, host namespaces or arbitrary
+  volumes. Its one port field is for `controller.ports` (phase 1b): `Validate` accepts published
+  ports only on the proxy, only exactly the declared list, each bound to `127.0.0.1` over TCP. `Validate` checks the rendered JSON against an allowlist of keys and the exact hardened
   values above, refuses `user` 0 or empty, and refuses any bind mount whose source is, is inside, or
   contains the Docker socket. It also refuses a `$` anywhere in the file, key or value: Docker
   Compose substitutes `$VAR` and `${VAR}` after `Validate` has seen the bytes, so a workspace
@@ -425,6 +427,11 @@ Precisely:
   the same rules as `egress.allow` in the config, duplicates included: the proxy doesn't trust its
   flags because Warden wrote them. A bad flag is a usage error (exit 2). The `WARDEN_ROLE` check
   comes first.
+- **`--forward <listen port>=<container>:<port>`** (phase 1b), repeated, at most 8: listens on the
+  port and splices plain TCP to the named container, and nowhere else. The target must be a container
+  name (no IP or dotted name) that resolves only to private addresses; the listen port can't be the
+  egress port or repeat. Each connection logs an `open` and a `close` line with reason
+  `forward from port <n>`.
 - **Limits are constants, not flags:** 10 s to read the request headers, 8 KiB of headers (`net/http`
   adds its own small allowance on top), 5 s to resolve, a 10 s total dial budget with at most 5 s per
   address, and at most 256 concurrent tunnels. At the cap a request is refused at once, never queued.
@@ -485,7 +492,8 @@ Precisely:
 - Domain fronting is not checked (no SNI inspection); see `DESIGN.md` §2.
 
 Proxy container: the runtime image, the `warden` binary bind-mounted read-only, command
-`warden proxy --listen :3128 --allow … --ports 443`, `WARDEN_ROLE=proxy`, hardening from
+`warden proxy --listen :3128 --allow … --ports 443` (plus one `--forward` per declared port, phase 1b),
+`WARDEN_ROLE=proxy`, hardening from
 `internal/hardening`, on both networks, container name `warden-proxy`.
 
 Tests: allowlist matching (exact, subdomain, case, trailing dot, near-misses like
@@ -525,6 +533,7 @@ otherwise exit 0 (warnings don't change the exit code).
 | host.compose | `docker compose version --format json` exits 0 with a non-empty `version` | fail |
 | host.docker-access | The configured socket is accessible to the user | fail, with the fix (add the user to `docker`, log in again); always also prints: "Docker socket access is root-equivalent on this host" |
 | host.shared-mounts | No other container mounts the workspace or a Warden directory | fail, naming each container and mount, with the fix: stop that container or remove the mount |
+| host.ports | On `check`/`up` (phase 1b): every `controller.ports` `host_port` is free on `127.0.0.1` (Warden listens on it briefly and closes), unless Warden's running proxy publishes it on `127.0.0.1` (`docker inspect` of the recorded proxy ID). Passes with "no ports declared" when there are none | fail: "in use", with the fix: stop what listens there, or choose another `host_port` |
 
 `host.shared-mounts` works like this: list every container, running or stopped
 (`docker ps -aq`), and `docker inspect` their mounts. For each bind mount, resolve the source
@@ -585,7 +594,8 @@ Precisely:
   binary's hash, or fails with "run warden init".
 - **A compose project**, `warden-canary`, rendered by `compose.Render` and passed on stdin
   (`docker compose -p warden-canary -f -`). Services `warden-canary-proxy` (both networks; the binary
-  read-only at `/warden`; `warden proxy --listen :3128 --allow … --ports 443`; proxy limits) and
+  read-only at `/warden`; `warden proxy --listen :3128 --allow … --ports 443 --forward 8000=warden-canary:8000`, not
+  published; proxy limits) and
   `warden-canary` (sandbox network only; the binary read-only at `/warden` and
   `<state>/canary/<random>/mnt` read-write at `/canary`; `controller.resources`). The names differ
   from `up`'s, so the canary can run while Warden is up.
@@ -630,6 +640,7 @@ Precisely:
 | canary.no-host | Warden listens on the sandbox network's gateway IP (from `docker network inspect`), on a random port, only while the probe runs; the canary's connection must fail and the listener must receive nothing. If the host has no such address (`EADDRNOTAVAIL`), it passes with "host has no address on the sandbox network". No port is ever open on the LAN |
 | canary.proxy-allow | `CONNECT` to the first exact allowlist entry (or the domain of the first leading-dot entry) through the proxy returns `200` |
 | canary.proxy-deny | `CONNECT` to `warden-canary.invalid` returns `403`, and the proxy logged `host not allowed` for it |
+| canary.forward | The probe listens on port 8000 in the canary and connects to `warden-canary-proxy:8000`; its own listener's random token must come back, and the proxy must have logged the forward's `open` line. A connection to `warden-canary-proxy:8001`, which has no forward, must fail. It runs whether or not `controller.ports` declares any, since the proxy is the same either way |
 | canary.owner | A file the canary writes to the bind mount is owned by the user's UID and GID on the host |
 | canary.cleanup | Every canary container, network and directory was removed |
 
@@ -731,7 +742,7 @@ Precisely (decided in the M6 review):
   it and fails with "run warden init" if it's missing.
 - **`up` runs every check first, the canary included**, exactly as `check` does, read-only, before
   anything is shown: config, workspace, host and daemon checks, `controller.image`, `daemon.pin`, `host.shared-mounts`
-  (which is what catches a shared folder) and the canary. Any failure stops `up` with the check
+  (which is what catches a shared folder), `host.ports` and the canary. Any failure stops `up` with the check
   table. No canary result is ever recorded: a record could only say the sandbox was safe when it
   was recorded, and the kernel, AppArmor or the daemon can change before `up`. A canary takes about
   6 s on the operator's host, small next to the rest of `up`.
@@ -909,6 +920,13 @@ on the host with Docker access, which is root-equivalent.
   `canary.caps`, `canary.nnp`, `canary.rootfs`, `canary.uid` and, on a host with MPTCP, `canary.mptcp` to fail, so the canary is shown not to pass vacuously. These tests
   extend the exception above to their networks and containers, under the same rules: `warden-e2e-`
   or canary names, always removed, never pulled, SKIP if the image isn.t local.
+- The ports live test (phase 1b, needs `CONTROLLER_IMAGE`) runs `up` with one declared port on a
+  free host port. After `up` it copies the tested binary into the test workspace and starts
+  `warden proxy --listen :3000` in the controller with `docker exec`, as the user, so that
+  something listens there. The test then requires the CONNECT `403` from that server through
+  `127.0.0.1:<host_port>`, no answer on the host's other IPv4 addresses, the published ports to
+  be exactly that one on `127.0.0.1`, the forward's `open` line in the proxy log, the URL in `up`
+  and `status`, and `host.ports` and `canary.forward` passing in `check` while up.
 
 ## Milestones (one pull request each, reviewed before the next starts)
 

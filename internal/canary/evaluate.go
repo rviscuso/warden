@@ -109,6 +109,7 @@ var ProbeChecks = []struct{ ID, Title string }{
 	{"canary.no-host", "Host unreachable"},
 	{"canary.proxy-allow", "Proxy allows the allowlist"},
 	{"canary.proxy-deny", "Proxy refuses other hosts"},
+	{"canary.forward", "Port forward reaches only its target"},
 	{"canary.owner", "Bind-mount files are yours"},
 }
 
@@ -228,6 +229,11 @@ func evaluate(id string, o map[string]string, e Expect, h Host) (Status, string)
 		logged := proxyLogged(h.ProxyLog, DenyHost, "host not allowed")
 		return pf(o["proxy_deny"] == "status=403" && logged,
 			fmt.Sprintf("CONNECT %s: %s; logged as host not allowed: %v", DenyHost, o["proxy_deny"], logged))
+	case "canary.forward":
+		logged := forwardLogged(h.ProxyLog, CanaryName, ForwardPort)
+		return pf(o["forward"] == "received" && strings.HasPrefix(o["forward_other"], "failed: ") && logged,
+			fmt.Sprintf("port %d to this container: %s; logged: %v; port %d (no forward): %s",
+				ForwardPort, o["forward"], logged, OtherPort, o["forward_other"]))
 	case "canary.owner":
 		if h.OwnerErr != nil {
 			return Fail, "probe " + o["owner"] + "; on the host: " + h.OwnerErr.Error()
@@ -284,6 +290,23 @@ func opts(s string) map[string]bool {
 		m[o] = true
 	}
 	return m
+}
+
+// forwardLogged reports whether the proxy log has an open line for a
+// forward to host:port.
+func forwardLogged(log []byte, host string, port int) bool {
+	want := fmt.Sprintf("forward from port %d", port)
+	sc := bufio.NewScanner(bytes.NewReader(log))
+	for sc.Scan() {
+		var l struct {
+			Event, Host, Decision, Reason string
+			Port                          int
+		}
+		if json.Unmarshal(sc.Bytes(), &l) == nil && l.Event == "open" && l.Decision == "allow" && l.Host == host && l.Port == port && l.Reason == want {
+			return true
+		}
+	}
+	return false
 }
 
 // proxyLogged reports whether the proxy log has a deny line for host with

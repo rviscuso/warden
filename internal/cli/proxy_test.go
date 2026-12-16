@@ -60,7 +60,7 @@ func startProxy(t *testing.T, args ...string) *proxyRun {
 	t.Cleanup(cancel)
 	r := &proxyRun{
 		stdout: &lockedBuffer{}, stderr: &lockedBuffer{},
-		listenedOn: make(chan string, 1), bound: make(chan string, 1),
+		listenedOn: make(chan string, 16), bound: make(chan string, 16),
 		stop: cancel, code: make(chan int, 1),
 	}
 	e := &env{
@@ -114,6 +114,11 @@ func TestProxyFlagErrors(t *testing.T) {
 		{[]string{"--allow", "api.anthropic.com", "--ports", "443,443"}, "duplicate port"},
 		{[]string{"--allow", "api.anthropic.com", "--ports", "443 8443"}, "--ports: bad port"},
 		{[]string{"--allow", "api.anthropic.com", "extra"}, "unexpected arguments: extra"},
+		{[]string{"--allow", "api.anthropic.com", "--forward", "3000"}, "--forward \"3000\": no ="},
+		{[]string{"--allow", "api.anthropic.com", "--forward", "3000=1.1.1.1:443"}, "the target must be a container name"},
+		{[]string{"--allow", "api.anthropic.com", "--forward", "3128=warden-controller:3000"}, "port 3128 is already in use"},
+		{[]string{"--allow", "api.anthropic.com", "--forward", "3000=c:1", "--forward", "3000=c:2"}, "port 3000 is already in use"},
+		{[]string{"--allow", "api.anthropic.com", "--listen", "nonsense"}, "--listen \"nonsense\""},
 		{[]string{"--bogus"}, "flag provided but not defined"},
 	}
 	for _, c := range cases {
@@ -201,4 +206,52 @@ func waitLine(t *testing.T, b *lockedBuffer, substr string) string {
 	}
 	t.Fatalf("no line containing %s in:\n%s", substr, b.String())
 	return ""
+}
+
+func TestProxyForwardsListen(t *testing.T) {
+	r := startProxy(t, "--allow", "api.anthropic.com", "--forward", "3000=warden-controller:3000", "--forward", "8080=warden-controller:5173")
+	var got []string
+	for range 3 {
+		got = append(got, <-r.listenedOn)
+	}
+	if strings.Join(got, " ") != ":3128 :3000 :8080" {
+		t.Fatalf("listened on %v", got)
+	}
+	waitLine(t, r.stdout, `"forwards":["3000=warden-controller:3000","8080=warden-controller:5173"]`)
+	r.stop()
+	if code := r.wait(t); code != ExitOK {
+		t.Fatalf("exit %d, stderr %q", code, r.stderr.String())
+	}
+}
+
+// A declared port that can't be opened stops the proxy before it serves.
+func TestProxyForwardListenFailure(t *testing.T) {
+	var errb, outb lockedBuffer
+	var opened []net.Listener
+	e := &env{
+		stdin: strings.NewReader(""), stdout: &outb, stderr: &errb,
+		getenv:  func(k string) string { return map[string]string{"WARDEN_ROLE": "proxy"}[k] },
+		geteuid: func() int { return 1000 },
+		now:     time.Now,
+		listen: func(a string) (net.Listener, error) {
+			if a == ":3000" {
+				return nil, errors.New("address already in use")
+			}
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			opened = append(opened, ln)
+			return ln, err
+		},
+		signals:  func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
+		resolver: noNetwork{t},
+		dialer:   noNetwork{t},
+	}
+	code := run(e, []string{"warden", "proxy", "--allow", "api.anthropic.com", "--forward", "3000=warden-controller:3000"})
+	if code != ExitFail || !strings.Contains(errb.String(), "--forward 3000=warden-controller:3000: address already in use") || outb.String() != "" {
+		t.Fatalf("exit %d, stderr %q, stdout %q", code, errb.String(), outb.String())
+	}
+	for _, ln := range opened {
+		if _, err := ln.Accept(); err == nil {
+			t.Fatal("the egress listener was left open")
+		}
+	}
 }

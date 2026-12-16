@@ -42,6 +42,7 @@ func (e *env) checksEnv(mode checks.Mode, dirs paths.Dirs, home string) checks.E
 		DockerPaths: e.dockerPaths,
 		NewRunner:   e.newRunner,
 		SystemDirs:  e.systemDirs,
+		HostListen:  e.hostListen,
 		Ctx:         context.Background(),
 		Canary: checks.CanaryEnv{
 			Executable: e.executable,

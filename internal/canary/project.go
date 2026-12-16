@@ -2,9 +2,11 @@ package canary
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/rviscuso/warden/internal/compose"
+	"github.com/rviscuso/warden/internal/config"
 	"github.com/rviscuso/warden/internal/controller"
 	"github.com/rviscuso/warden/internal/hardening"
 )
@@ -29,6 +31,11 @@ const (
 	BinaryTarget = controller.BinaryTarget
 	MountTarget  = "/canary"
 	ProxyPort    = controller.ProxyPort
+
+	// ForwardPort is the canary proxy's one forward, to the canary's own
+	// listener; OtherPort has no forward and must refuse.
+	ForwardPort = 8000
+	OtherPort   = 8001
 )
 
 // ProjectParams are the canary's inputs.
@@ -72,6 +79,9 @@ func Project(p ProjectParams) (compose.File, error) {
 	proxy, err := controller.ProxyService(controller.ProxyParams{
 		UID: p.UID, GID: p.GID, ContainerName: ProxyName,
 		RuntimeImage: p.RuntimeImage, Binary: p.Binary, Allow: p.Allow, Host: p.Host,
+		// Not published: the canary connects on the sandbox network.
+		Forwards:  []config.Port{{Port: ForwardPort, HostPort: ForwardPort}},
+		ForwardTo: CanaryName,
 	})
 	if err != nil {
 		return compose.File{}, err
@@ -93,6 +103,8 @@ func Project(p ProjectParams) (compose.File, error) {
 					"--dns-host", host,
 					"--route", RouteControl,
 					"--dir", MountTarget,
+					"--forward", ProxyName + ":" + strconv.Itoa(ForwardPort),
+					"--other", ProxyName + ":" + strconv.Itoa(OtherPort),
 				},
 				Environment: map[string]string{"WARDEN_ROLE": "canary"},
 				Networks:    []string{"sandbox"},

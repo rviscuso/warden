@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/rviscuso/warden/internal/compose"
+	"github.com/rviscuso/warden/internal/config"
 	"github.com/rviscuso/warden/internal/hardening"
 )
 
@@ -163,5 +164,46 @@ func TestProxyServiceDeterministic(t *testing.T) {
 	b.ContainerName = "a"
 	if !reflect.DeepEqual(a, b) {
 		t.Fatalf("%+v\n%+v", a, b)
+	}
+}
+
+// TestGoldenWithPorts: declared ports, forwarded by the proxy and published
+// on 127.0.0.1 only. Regenerate with -update, and review the diff.
+func TestGoldenWithPorts(t *testing.T) {
+	p := testParams()
+	p.Ports = []config.Port{{Port: 3000, HostPort: 3000}, {Port: 5173, HostPort: 8080}}
+	f, err := Project(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := testPolicy
+	pol.Ports, pol.PortService = p.Ports, "proxy"
+	got, err := compose.Render(f, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := filepath.Join("testdata", "warden-ports.golden.json")
+	if *update {
+		if err := os.WriteFile(golden, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("generated compose differs from %s (run with -update and review):\n%s", golden, Diff(want, got))
+	}
+	cmd := strings.Join(f.Services["proxy"].Command, " ")
+	if !strings.HasSuffix(cmd, "--forward 3000=warden-controller:3000 --forward 5173=warden-controller:5173") {
+		t.Fatalf("proxy command %q", cmd)
+	}
+	if len(f.Services["controller"].Ports) != 0 {
+		t.Fatal("the controller publishes a port")
+	}
+	// Rendering against a policy without the ports refuses them.
+	if _, err := compose.Render(f, testPolicy); err == nil {
+		t.Fatal("published ports accepted without declared ports")
 	}
 }
