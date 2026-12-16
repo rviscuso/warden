@@ -14,7 +14,7 @@ warden init     [--json]            checks + canary; on success records state
 warden check    [--json]            same checks and canary, read-only: re-prove the sandbox holds
 warden up                           start the proxy and the controller (asks y/N)
 warden down                         stop and remove them (agent home and workspace are kept)
-warden status   [--json]            daemon pin, container states, Remote Control URL
+warden status   [--json]            daemon pin, container states
 warden logs     proxy|controller [-n N]
 warden proxy    [flags]             the egress proxy itself; runs inside the proxy container
 warden probe    [flags]             the canary probe; runs inside the canary container
@@ -214,7 +214,7 @@ internal/cli/          subcommand dispatch, one flag.FlagSet per subcommand, hel
 internal/paths/        XDG resolution for the directories above
 internal/config/       load + validate config.json (strict JSON)
 internal/mounts/       mount validation (security-critical, see below)
-internal/state/        state.json: daemon pin, last applied compose, last Remote Control URL
+internal/state/        state.json: daemon pin, last applied compose, container IDs, incident
 internal/docker/       Runner interface + exec implementation with a sanitized environment
 internal/hardening/    THE single source of container hardening, used by every container
 internal/checks/       host, daemon and canary checks; a Result per check
@@ -710,13 +710,11 @@ Precisely (decided in the M5 review):
    `docker inspect`, find the main process (the child of the container's init), and read
    `/proc/<pid>/status` on the host. `Uid` and `Gid` must equal the user's, `CapEff` and `CapBnd` must
    be zero, and `NoNewPrivs` must be 1. If not, stop everything and fail.
-7. Read the Remote Control URL from `docker logs warden-controller`, matching `https://claude.ai/code/\S+`,
-   with a timeout, inside **one function** (there is no documented stdout API for it yet). Save it in
-   state and print it. If it isn't found, print the login steps and then the last log lines (see
-   "No URL" below).
+7. Say where the session appears, and exit 0 (see "Session" below). Warden doesn't read the
+   Remote Control URL.
 
 `down`: `docker compose -p warden down` (never `-v`). `status`: daemon pin, container states, image,
-start time, last URL. `logs proxy|controller`: the last N lines of that container's log.
+start time, and where the session appears while Warden's controller runs. `logs proxy|controller`: the last N lines of that container's log.
 
 Precisely (decided in the M6 review):
 
@@ -750,8 +748,9 @@ Precisely (decided in the M6 review):
   host's status exactly as the canary does.
 - **Last applied file.** `state.json` gains an optional `controller` object: `applied_compose`
   (the exact bytes applied, as a JSON string, so the diff compares bytes), `applied_at`,
-  `proxy_id` and `controller_id` (full container IDs), `remote_control_url`, `url_found_at` and
-  `incident`. `version` stays 1: optional fields are backward compatible. `init` keeps the object
+  `proxy_id` and `controller_id` (full container IDs), and `incident`. Older versions also
+  wrote `remote_control_url` and `url_found_at`; they are still accepted when state is read, never
+  written, and the next `up` drops them. `version` stays 1: optional fields are backward compatible. `init` keeps the object
   when it re-pins the same daemon and drops it when the daemon changes.
 - **Approval.** `up` prints the generated file on stdout, then a line diff against the last
   applied file (unified style, 3 lines of context, `--- applied` / `+++ new`), or "first apply: no
@@ -792,41 +791,25 @@ Precisely (decided in the M6 review):
   - While an incident is recorded, `up` refuses, with the fix: inspect the containers and the
     incident file, then `warden down`. `down` removes the containers as usual and clears the
     incident.
-- **Remote Control URL.** One function, `controller.FindURL`, on
-  `docker logs --since <the container's .State.StartedAt> warden-controller`, so a URL from an
-  earlier run can never match. Polled every 2 s for up to 60 s. ANSI escape sequences (CSI and OSC,
-  including OSC 8 hyperlinks, whose target is kept) are removed before matching
-  `https://claude\.ai/code/\S+`. The **first** match wins: Claude Code prints the URL at startup,
-  before the agent does anything, and a later URL may be one the agent printed (the log is
-  agent-influenced output). That first match must then be, in full,
-  `https://claude.ai/code/` followed by 1 to 200 of `A-Z a-z 0-9 . _ ~ % / ? = & -` (the pattern
-  `state.RemoteControlURL`, which also guards what state stores): the URL is printed on the user's
-  terminal, so a control character or the rest of an escape sequence glued to it is refused
-  (`DESIGN.md` §2). A refused first match counts as no URL; a later one is never taken in its
-  place. If `up -d` kept the recorded controller container (same ID) and a URL is
-  recorded, that URL is kept and the log isn't read. If the controller stops running, the wait ends
-  at once. Found: saved in state and printed.
-- **No URL:** exit 1, and the containers keep running. On a first run Claude Code is waiting for a
-  login only the user can do, so `up` prints the steps (`controller.LoginSteps`): `docker attach
-  warden-controller` (press Enter if the screen is blank); answer the first-run questions and log
-  in with a Claude account, since Remote Control doesn't work with an API key; open the link and
-  paste the code back; detach with Ctrl-P Ctrl-Q, never Ctrl-C; then `warden status`. Then, if the
-  log isn't empty, its last 20 lines under "Not a first run?". The error says the containers are
-  verified and still running; the fix is to follow the steps or run `warden down`. `status` prints
-  the same steps while Warden's controller runs with no URL and no incident.
+- **Session.** After verification `up` prints `Claude Code is running. Its session "<name>"
+  appears in the Claude app and at claude.ai/code.` and `Not there? Run docker attach warden-controller to see
+  Claude Code (detach with Ctrl-P then Ctrl-Q): on a first run it waits for you to log in.`, then exits 0. Warden doesn't read the
+  Remote Control URL (changed after the first live runs). Docker's `json-file` log driver keeps a
+  line until its newline, and Claude Code's full-screen interface never prints one, so the log
+  stays empty while Remote Control runs. The session appears in the Claude app either way, and
+  Warden can't tell whether Claude Code is logged in.
 - **`status [--json]`:** the pin (if it fails: printed, exit 1, nothing else queried); for each of
   `warden-proxy` and `warden-controller`: state (or `not found`), image, start time, ID, and whether
-  the ID is the one Warden recorded ("not started by Warden" otherwise); a recorded incident; the
-  last URL and when it was found. If no URL is recorded and the recorded controller is running,
-  `status` looks for one exactly as `up` does (one read, no wait) and records it, which is how the
-  URL arrives after a first login. Containers not running is not a failure: exit 0.
+  the ID is the one Warden recorded ("not started by Warden" otherwise); a recorded incident; and,
+  while the recorded controller is running with no incident, the same two session lines as `up`
+  (without the name if the config can't be loaded). Containers not running is not a failure: exit 0.
 - **`down`:** pin check, then `docker compose -p warden down` (5 minutes; never `-v`, never `-f`).
-  The container IDs and any incident are cleared from state; the last applied file and URL are kept
-  (the next `up` diffs against it; `status` shows the URL as the last one).
+  The container IDs and any incident are cleared from state; the last applied file is kept
+  (the next `up` diffs against it).
 - **`logs proxy|controller [-n N]`:** pin check, then `docker logs --tail N <container>`, stdout to
   stdout and stderr to stderr. A non-zero docker exit is exit 1.
 - **Container output is never printed raw** (`DESIGN.md` §2: the agent controls what its container
-  prints). `logs`, the log lines shown when no URL is found, and the process names in a failed
+  prints). `logs` and the process names in a failed
   verification all go through `internal/termsafe`: every control character except newline and tab
   is removed. The controller's log is a TTY log, so its escape sequences are removed whole first
   (`controller.StripTerminal`, CR LF as one newline) and it reads as text rather than as `[31m`
@@ -843,8 +826,8 @@ Precisely (decided in the M6 review):
   runner with a fixture `/proc`.
 - **Live test** (`TestUpDown`): with `CONTROLLER_IMAGE` given to `e2e.sh`, `warden up` with `y`,
   post-start verification must pass, `check` must pass while up, `status` must show both running,
-  then `warden down` must leave no `warden-*` container or network. The URL step needs a logged-in
-  agent home, so the test only requires that `up` gets past verification. It reports SKIP without
+  then `warden down` must leave no `warden-*` container or network. `up` must exit 0 after
+  verification and print the session lines, logged in or not. It reports SKIP without
   `CONTROLLER_IMAGE`, and also if any `warden-*` container or network already exists: `up` uses the
   real project name, so the test never touches a Warden that is up. Its containers are recorded
   for the script's trap and `down` always runs at the end.
@@ -922,7 +905,7 @@ on the host with Docker access, which is root-equivalent.
 3. `internal/proxy` and `warden proxy`.
 4. `internal/hardening` and the canary (uses the proxy).
 5. Reference controller image in `images/controller/`.
-6. Controller: `up` (with approval prompt, post-start verification and Remote Control URL), `down`, `status`, `logs`.
+6. Controller: `up` (with approval prompt, post-start verification), `down`, `status`, `logs`.
 7. Guided `init` (interactive only on a terminal): workspace creation with `git init`, the runtime image pinned in code and pulled on approval, the reference controller image built from the binary on approval.
 8. Claude sign-in on `up`, `warden login`, pre-seeded first-run settings, sign-in state in `status`.
 

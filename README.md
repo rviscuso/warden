@@ -58,7 +58,7 @@ as root.
 ./warden init              # asks a few questions, writes the config, runs every check, pins the daemon
 ./warden check             # runs the checks again; changes nothing
 ./warden up                # shows what it will start and asks y/N
-./warden status            # also shows the Remote Control URL
+./warden status            # shows the containers
 ./warden logs controller   # or proxy; -n N for the last N lines
 ./warden down
 ```

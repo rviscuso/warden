@@ -68,9 +68,8 @@ func TestUpDown(t *testing.T) {
 	if !strings.Contains(out, "Verified warden-proxy and warden-controller") {
 		t.Fatalf("post-start verification didn't pass (exit %d)", code)
 	}
-	// A fresh agent home isn't logged in, so no URL is expected; either
-	// way the containers must be up and verified.
-	if code != 0 && !strings.Contains(errOut, "docker attach warden-controller") {
+	// up ends once both containers are verified: it doesn't wait for a login.
+	if code != 0 || !strings.Contains(out, "Claude Code is running") {
 		t.Fatalf("up failed after verification: exit %d", code)
 	}
 

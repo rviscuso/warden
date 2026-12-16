@@ -123,18 +123,4 @@ func TestUpInterrupted(t *testing.T) {
 			t.Errorf("an interrupt was recorded as an incident: %+v", c)
 		}
 	})
-	t.Run("while waiting for the URL", func(t *testing.T) {
-		h := upHost(t)
-		h.interruptAt([]string{"inspect", "--type", "container", "--format", "{{.State.StartedAt}}", "warden-controller"},
-			dockertest.Response{Stdout: testStarted + "\n"})
-		r := h.run("up")
-		if r.code != ExitFail || !strings.Contains(r.stdout, "Verified warden-proxy and warden-controller") ||
-			!strings.Contains(r.stderr, "the containers are verified and still running") ||
-			!strings.Contains(r.stderr, "fix: run warden status to look for the URL again, or warden down to stop") {
-			t.Fatalf("%d\n%s\n%s", r.code, r.stdout, r.stderr)
-		}
-		if h.called("compose", "-p", "warden", "-f", h.composeFile(), "stop", "-t", "0") {
-			t.Error("verified containers were stopped")
-		}
-	})
 }

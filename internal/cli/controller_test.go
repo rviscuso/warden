@@ -20,9 +20,9 @@ import (
 var (
 	proxyID      = strings.Repeat("1", 64)
 	controllerID = strings.Repeat("2", 64)
-	testURL      = "https://claude.ai/code/session_test"
-	testStarted  = "2026-11-02T09:00:00.123456789Z"
-	logsArgs     = []string{"logs", "--since", testStarted, "warden-controller"}
+	// sessionNote is what up and status print once Warden's controller runs.
+	sessionNote = "Claude Code is running. Its session \"warden\" appears in the Claude app and at claude.ai/code.\n" +
+		"Not there? Run docker attach warden-controller to see Claude Code (detach with Ctrl-P then Ctrl-Q): on a first run it waits for you to log in.\n"
 )
 
 func (h *host) composeFile() string { return filepath.Join(h.stateDir(), "compose", "warden.json") }
@@ -48,7 +48,7 @@ func upHost(t *testing.T) *host {
 		t.Fatalf("init: %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	os.MkdirAll(filepath.Join(h.stateDir(), "docker-config"), 0o700) // the real runner creates it during init
-	h.scriptUp("Welcome\n\x1b[1m" + testURL + "\x1b[0m\n")
+	h.scriptUp()
 	uid, gid := os.Getuid(), os.Getgid()
 	h.proc(600, 1, "docker-init", uid, gid, "0000000000000000")
 	h.proc(601, 600, "warden", uid, gid, "0000000000000000")
@@ -58,7 +58,7 @@ func upHost(t *testing.T) *host {
 	return h
 }
 
-func (h *host) scriptUp(log string) {
+func (h *host) scriptUp() {
 	f := h.composeFile()
 	h.fake.On([]string{"compose", "-p", "warden", "-f", f, "up", "-d"}, dockertest.Response{})
 	h.fake.On([]string{"compose", "-p", "warden", "-f", f, "down"}, dockertest.Response{})
@@ -70,8 +70,6 @@ func (h *host) scriptUp(log string) {
 		dockertest.Response{Stdout: proxyID + "\n" + controllerID + "\n"})
 	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-proxy"}, dockertest.Response{Stdout: "true 600\n"})
 	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-controller"}, dockertest.Response{Stdout: "true 700\n"})
-	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.StartedAt}}", "warden-controller"}, dockertest.Response{Stdout: testStarted + "\n"})
-	h.fake.On(logsArgs, dockertest.Response{Stdout: log})
 }
 
 func (h *host) called(args ...string) bool { return h.fake.Called(args) }
@@ -93,13 +91,15 @@ func TestUpFirstApply(t *testing.T) {
 	if strings.Count(string(applied), `"net.mptcp.enabled": "0"`) != 2 {
 		t.Errorf("MPTCP not turned off in both services:\n%s", applied)
 	}
-	for _, want := range []string{"First apply: no previous file.", "Verified warden-proxy and warden-controller", "Remote Control: " + testURL} {
+	for _, want := range []string{"First apply: no previous file.", "Verified warden-proxy and warden-controller", "no new privileges.\n" + sessionNote} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, r.stdout)
 		}
 	}
-	if !h.called(logsArgs...) || h.called("logs", "warden-controller") {
-		t.Error("the log must be read only since the container started")
+	for _, c := range h.fake.Calls {
+		if c[0] == "logs" && c[len(c)-1] == "warden-controller" {
+			t.Errorf("up read the controller's log: %v", c)
+		}
 	}
 	if !strings.Contains(r.stderr, "Apply? [y/N] ") {
 		t.Errorf("stderr %q", r.stderr)
@@ -115,7 +115,7 @@ func TestUpFirstApply(t *testing.T) {
 		t.Errorf("binds:\n%s", applied)
 	}
 	c := h.loadState().Controller
-	if c == nil || c.AppliedCompose != string(applied) || c.ProxyID != proxyID || c.ControllerID != controllerID || c.RemoteControlURL != testURL {
+	if c == nil || c.AppliedCompose != string(applied) || c.ProxyID != proxyID || c.ControllerID != controllerID || c.RemoteControlURL != "" {
 		t.Fatalf("state %+v", c)
 	}
 }
@@ -145,16 +145,10 @@ func TestUpDiffAndSameContainer(t *testing.T) {
 	if r := h.run("up"); r.code != ExitOK {
 		t.Fatal(r.stderr)
 	}
-	// Unchanged: no diff, and the same container keeps its URL without
-	// reading the log again.
-	logsBefore := countCalls(h, logsArgs...)
+	// Unchanged: no diff.
 	r := h.run("up")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "No changes since the last apply.") ||
-		!strings.Contains(r.stdout, "Remote Control: "+testURL+" (the controller wasn't recreated)") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "No changes since the last apply.") {
 		t.Fatalf("second up: %d\n%s\n%s", r.code, r.stdout, r.stderr)
-	}
-	if countCalls(h, logsArgs...) != logsBefore {
-		t.Error("read the log for an unchanged container")
 	}
 	// A config change shows exactly what changes.
 	cfgFile := filepath.Join(h.configDir(), "config.json")
@@ -250,79 +244,6 @@ func TestUpVerificationNoMainProcess(t *testing.T) {
 	}
 }
 
-func TestUpNoURL(t *testing.T) {
-	h := upHost(t)
-	h.scriptUp("Please log in.\nVisit https://claude.ai/login\n")
-	r := h.run("up")
-	// The login steps come first, then the log for a run that isn't a first.
-	want := "Claude Code hasn't started Remote Control within 1m0s.\n" + controller.LoginSteps +
-		"\nNot a first run? The controller's last log lines:\n  Please log in.\n  Visit https://claude.ai/login\n" +
-		"warden up: waiting for you to log in to Claude Code; the containers are verified and still running\n" +
-		"  fix: follow the steps above, or run `warden down` to stop\n"
-	if r.code != ExitFail || !strings.HasSuffix(r.stderr, want) {
-		t.Fatalf("%d\n%s", r.code, r.stderr)
-	}
-	for _, step := range []string{"docker attach warden-controller", "Ctrl-P then Ctrl-Q", "Don't press Ctrl-C", "Run: warden status"} {
-		if !strings.Contains(controller.LoginSteps, step) {
-			t.Errorf("the login steps lack %q", step)
-		}
-	}
-	if c := h.loadState().Controller; !c.Running() || c.RemoteControlURL != "" {
-		t.Errorf("state %+v: containers stay up for the login, with no URL", c)
-	}
-}
-
-// An empty log (Claude Code draws its first screen only once attached)
-// prints the steps without an empty "last lines" section.
-func TestUpNoURLEmptyLog(t *testing.T) {
-	h := upHost(t)
-	h.scriptUp("")
-	r := h.run("up")
-	if r.code != ExitFail || !strings.Contains(r.stderr, controller.LoginSteps) || strings.Contains(r.stderr, "last log lines") {
-		t.Fatalf("%d\n%s", r.code, r.stderr)
-	}
-}
-
-// status shows the login steps while Warden's controller runs without a
-// URL, and not once the URL is found.
-func TestStatusShowsLoginSteps(t *testing.T) {
-	h := upHost(t)
-	h.scriptUp("")
-	if r := h.run("up"); r.code != ExitFail {
-		t.Fatalf("up: %d", r.code)
-	}
-	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
-	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
-	h.fake.On(logsArgs, dockertest.Response{Stdout: "Welcome\n"})
-	r := h.run("status")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "No Remote Control URL recorded.\n"+controller.LoginSteps) {
-		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
-	}
-	h.fake.On(logsArgs, dockertest.Response{Stdout: "Welcome\n" + testURL + "\n"})
-	r = h.run("status")
-	if r.code != ExitOK || strings.Contains(r.stdout, "docker attach") {
-		t.Fatalf("steps shown with a URL:\n%s", r.stdout)
-	}
-}
-
-func TestUpControllerStopped(t *testing.T) {
-	h := upHost(t)
-	h.scriptUp("crashed\n")
-	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-controller"},
-		dockertest.Response{Stdout: "true 700\n", Do: func([]byte) {}})
-	// Running for verification, then stopped while waiting for the URL.
-	n := 0
-	h.fake.On(logsArgs, dockertest.Response{Stdout: "crashed\n", Do: func([]byte) {
-		n++
-		h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-controller"},
-			dockertest.Response{Stdout: "false 0\n"})
-	}})
-	r := h.run("up")
-	if r.code != ExitFail || !strings.Contains(r.stderr, "warden-controller stopped.") || n != 1 {
-		t.Fatalf("%d (logs read %d times)\n%s", r.code, n, r.stderr)
-	}
-}
-
 func TestUpChecksThePin(t *testing.T) {
 	h := upHost(t)
 	h.script(otherID)
@@ -408,7 +329,7 @@ func TestDown(t *testing.T) {
 		}
 	}
 	c := h.loadState().Controller
-	if c.Running() || c.RemoteControlURL != testURL || c.AppliedCompose == "" {
+	if c.Running() || c.AppliedCompose == "" {
 		t.Errorf("state after down %+v", c)
 	}
 	if _, err := os.Stat(filepath.Join(h.shareDir(), "agents", "controller")); err != nil {
@@ -428,21 +349,21 @@ func TestStatus(t *testing.T) {
 	r := h.run("status")
 	for _, want := range []string{
 		"Daemon: " + zeroID, "warden-proxy: running", "(started by Warden)",
-		"warden-controller: exited", "NOT started by Warden", "Last Remote Control URL: " + testURL,
+		"warden-controller: exited", "NOT started by Warden",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("status lacks %q:\n%s", want, r.stdout)
 		}
 	}
-	if r.code != ExitOK {
-		t.Errorf("code %d", r.code)
+	if r.code != ExitOK || strings.Contains(r.stdout, "Claude Code is running") {
+		t.Errorf("code %d; the session note for a controller up didn't start:\n%s", r.code, r.stdout)
 	}
 	r = h.run("status", "--json")
 	var rep controller.StatusReport
 	if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil || r.code != ExitOK {
 		t.Fatalf("%v %d\n%s", err, r.code, r.stdout)
 	}
-	if len(rep.Containers) != 2 || !rep.Containers[0].Recorded || rep.Containers[1].Recorded || rep.URL != testURL {
+	if len(rep.Containers) != 2 || !rep.Containers[0].Recorded || rep.Containers[1].Recorded {
 		t.Fatalf("%+v", rep)
 	}
 }
@@ -453,7 +374,7 @@ func TestStatusNotFound(t *testing.T) {
 		h.fake.On([]string{"inspect", "--type", "container", n}, dockertest.Response{ExitCode: 1, Stdout: "[]", Stderr: "Error: No such container: " + n})
 	}
 	r := h.run("status")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "warden-proxy: not found") || !strings.Contains(r.stdout, "No Remote Control URL recorded.") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "warden-proxy: not found") || strings.Contains(r.stdout, "Claude Code is running") {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	// Any other inspect failure fails status.
@@ -542,39 +463,28 @@ func TestUpMPTCPUnknownFailsClosed(t *testing.T) {
 // TestStatusFindsURLAfterLogin: up found no URL (not logged in yet); after
 // the login, status finds it in the log since the container started and
 // records it.
-func TestStatusFindsURLAfterLogin(t *testing.T) {
+// TestStatusSessionNote: the note only while the controller up started is
+// running, and status never reads the log.
+func TestStatusSessionNote(t *testing.T) {
 	h := upHost(t)
-	h.scriptUp("Please log in.\n")
-	if r := h.run("up"); r.code != ExitFail {
-		t.Fatalf("up: %d", r.code)
-	}
+	h.run("up")
 	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
 	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
-	h.fake.On(logsArgs, dockertest.Response{Stdout: "Please log in.\nLogged in.\n" + testURL + "\n"})
-	r := h.run("status")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "Last Remote Control URL: "+testURL) {
-		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	if r := h.run("status"); r.code != ExitOK || !strings.HasSuffix(r.stdout, "\n\n"+sessionNote) {
+		t.Errorf("%d\n%s", r.code, r.stdout)
 	}
-	if c := h.loadState().Controller; c.RemoteControlURL != testURL || c.URLFoundAt == nil {
-		t.Fatalf("not recorded: %+v", c)
-	}
-}
-
-// TestStatusLooksOnlyAtWardensRunningController: no lookup for a container
-// up didn't start, or one that isn't running.
-func TestStatusLooksOnlyAtWardensRunningController(t *testing.T) {
 	for name, ctl := range map[string]string{
 		"other ID": inspectJSON(strings.Repeat("3", 64), "running", "sha256:x"),
 		"stopped":  inspectJSON(controllerID, "exited", "sha256:x"),
 	} {
-		h := upHost(t)
-		h.scriptUp("Please log in.\n")
-		h.run("up")
-		before := countCalls(h, logsArgs...)
-		h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
 		h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: ctl})
-		if r := h.run("status"); r.code != ExitOK || countCalls(h, logsArgs...) != before {
-			t.Errorf("%s: code %d, log read %d times", name, r.code, countCalls(h, logsArgs...)-before)
+		if r := h.run("status"); r.code != ExitOK || strings.Contains(r.stdout, "Claude Code is running") {
+			t.Errorf("%s: %d\n%s", name, r.code, r.stdout)
+		}
+	}
+	for _, c := range h.fake.Calls {
+		if c[0] == "logs" && c[len(c)-1] == "warden-controller" {
+			t.Errorf("status read the controller's log: %v", c)
 		}
 	}
 }
