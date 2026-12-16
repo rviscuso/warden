@@ -413,7 +413,10 @@ func TestGuidedBuildsAndReuses(t *testing.T) {
 	h := newHost(t)
 	built := "sha256:" + strings.Repeat("b1", 32)
 	args := h.scriptBuild(built)
-	h.guided(h.ws, "", "", "", "", "", "", "", "n", "", "", "y", "y")
+	// Enter builds, then n for each runtime (Enter is no), n to the build,
+	// which asks again, and y to the build and the review.
+	noRuntimes := []string{"", "", "", ""}
+	h.guided(slices.Concat([]string{h.ws, "", "", "", "", "", ""}, noRuntimes, []string{"n", ""}, noRuntimes, []string{"y", "y"})...)
 	r := h.run("init")
 	t.Log(r.stderr)
 	if r.code != 0 {
@@ -532,7 +535,7 @@ func TestGuidedBuildStreamsAndFails(t *testing.T) {
 	h := newHost(t)
 	args := h.scriptBuild("unused")
 	h.fake.On(args, dockertest.Response{ExitCode: 1, Stdout: "#5 [base 2/2] RUN apt-get update\n", Stderr: "\x1b]0;pwned\x07E: Unable to fetch\n"})
-	h.guided(h.ws, "", "", "", "", "", "", "", "y", ctrlID, "y")
+	h.guided(h.ws, "", "", "", "", "", "", "", "", "", "", "y", ctrlID, "y")
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -572,7 +575,7 @@ func TestGuidedBuildsWithPython(t *testing.T) {
 	}
 	h.wantDockerfile = df
 	h.scriptBuild(built)
-	h.guided(h.ws, "", "", "", "", "", "build", "y", "y", "y", "y")
+	h.guided(h.ws, "", "", "", "", "", "build", "y", "n", "n", "n", "y", "y", "y")
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -614,8 +617,8 @@ func TestGuidedBuildsWithPython(t *testing.T) {
 // Registry hosts are added only on y, and only when the build happens.
 func TestGuidedRegistriesOnlyOnYes(t *testing.T) {
 	for name, answers := range map[string][]string{
-		"registry declined": {"build", "y", "n", "y", "y"},
-		"build declined":    {"build", "y", "y", "n", ctrlID, "y"},
+		"registry declined": {"build", "y", "n", "n", "n", "n", "y", "y"},
+		"build declined":    {"build", "y", "n", "n", "n", "y", "n", ctrlID, "y"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHost(t)
