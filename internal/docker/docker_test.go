@@ -541,3 +541,85 @@ func TestStreamTimeout(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// WithConfig runs docker with another, empty DOCKER_CONFIG and changes
+// nothing else, in the new runner or the old one.
+func TestWithConfig(t *testing.T) {
+	s := newSetup(t)
+	r := s.runner(t)
+	dir := filepath.Join(t.TempDir(), "build-config")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := r.WithConfig(dir, os.Getuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := scoped.(Streamer); !ok {
+		t.Fatal("the scoped runner cannot stream")
+	}
+	env := func(r Runner) []string {
+		out, _, code, err := r.Run(context.Background(), helperArgs("env"), nil)
+		if err != nil || code != 0 {
+			t.Fatalf("code %d err %v", code, err)
+		}
+		return strings.Split(strings.TrimSpace(string(out)), "\n")
+	}
+	want := []string{
+		"DOCKER_CONFIG=" + dir,
+		"DOCKER_HOST=unix:///run/test/docker.sock",
+		"HOME=/home/test",
+		"PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+	}
+	if got := env(scoped); !slices.Equal(got, want) {
+		t.Fatalf("scoped environment:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	want[0] = "DOCKER_CONFIG=" + filepath.Join(s.state, "docker-config")
+	if got := env(r); !slices.Equal(got, want) {
+		t.Fatalf("the original runner changed:\n%s", strings.Join(got, "\n"))
+	}
+	var w syncBuffer
+	if _, err := scoped.(Streamer).Stream(context.Background(), helperArgs("env"), &w); err != nil || !strings.Contains(w.buf.String(), "DOCKER_CONFIG="+dir+"\n") {
+		t.Fatalf("Stream: %v\n%s", err, w.buf.String())
+	}
+}
+
+// The scoped directory gets the same checks as <state>/docker-config.
+func TestWithConfigRefuses(t *testing.T) {
+	r := newSetup(t).runner(t)
+	base := t.TempDir()
+	mk := func(name string, mode os.FileMode, entry string) string {
+		d := filepath.Join(base, name)
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if entry != "" {
+			if err := os.WriteFile(filepath.Join(d, entry), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chmod(d, mode); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(mk("target", 0o700, ""), link); err != nil {
+		t.Fatal(err)
+	}
+	for name, dir := range map[string]string{
+		"relative":  "build-config",
+		"empty":     "",
+		"missing":   filepath.Join(base, "missing"),
+		"loose":     mk("loose", 0o755, ""),
+		"non-empty": mk("full", 0o700, "config.json"),
+		"symlink":   link,
+	} {
+		if _, err := r.WithConfig(dir, os.Getuid()); err == nil {
+			t.Errorf("%s: accepted %q", name, dir)
+		}
+	}
+	if _, err := r.WithConfig(mk("other-owner", 0o700, ""), os.Getuid()+1); err == nil {
+		t.Error("accepted a directory owned by another user")
+	}
+}

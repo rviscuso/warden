@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rviscuso/warden/images"
+	"github.com/rviscuso/warden/internal/docker"
 	"github.com/rviscuso/warden/internal/docker/dockertest"
 )
 
@@ -256,5 +257,55 @@ func TestBuildStreamsSafely(t *testing.T) {
 	os.WriteFile(b.iidFile(), []byte("latest"), 0o600)
 	if _, err := b.Run(ctx, f, &out); err == nil {
 		t.Fatal("bad iid accepted")
+	}
+}
+
+// Each build's docker calls use its own empty Docker config, which buildx
+// may fill and Remove deletes.
+func TestBuildRunnerUsesItsOwnConfig(t *testing.T) {
+	st := stateDir(t)
+	b, err := Prepare(st, os.Getuid(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc := filepath.Join(b.dir, "docker-config")
+	if fi, err := os.Stat(dc); err != nil || fi.Mode().Perm() != 0o700 || !fi.IsDir() {
+		t.Fatalf("%s: %v %v", dc, fi, err)
+	}
+	f := dockertest.New(t)
+	br, err := b.Runner(f, os.Getuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.On([]string{"buildx", "version"}, dockertest.Response{Stdout: "buildx v0.20.0\n", Do: func([]byte) {
+		// What the real buildx does to DOCKER_CONFIG.
+		os.WriteFile(filepath.Join(dc, ".token_seed"), []byte("x"), 0o600)
+		os.Mkdir(filepath.Join(dc, "buildx"), 0o700)
+	}})
+	if !BuildxAvailable(ctx, br) {
+		t.Fatal("buildx not found")
+	}
+	if got, ok := f.ConfigOf([]string{"buildx", "version"}); !ok || got != dc {
+		t.Fatalf("buildx ran with DOCKER_CONFIG %q, want %q", got, dc)
+	}
+	if err := b.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dc); !os.IsNotExist(err) {
+		t.Fatal("the build's Docker config was left")
+	}
+}
+
+// onlyRun is a runner that can't change its Docker config.
+type onlyRun struct{ docker.Runner }
+
+func TestBuildRunnerRefusesARunnerWithoutScoping(t *testing.T) {
+	b, err := Prepare(stateDir(t), os.Getuid(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Remove()
+	if _, err := b.Runner(onlyRun{dockertest.New(t)}, os.Getuid()); err == nil {
+		t.Fatal("a runner that would use the shared Docker config was accepted")
 	}
 }
