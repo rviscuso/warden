@@ -306,9 +306,10 @@ Validation (each rule has a failing test):
   - duplicate entries are an error;
 - `egress.allow_all` (phase 1b) is optional, a boolean, default `false`; `warden egress open` sets it and `warden egress reset` clears it (`docs/phase-1b.md`);
 - `remote_control_name` must match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`: it is the argument after
-  `claude remote-control --name`, so it never starts with `-` (a flag) or `.`;
-- `max_sessions` is optional, 1 to 8, default 2: how many Claude Code sessions run at once. They
-  share the container's `resources` and the user's Claude plan limits;
+  `claude remote-control --name`, so it never starts with `-` (a flag) or `.`. It names the server in
+  the Claude app, not its sessions;
+- `max_sessions` is optional, 1 to 8, default 2: how many Claude Code sessions run at once, the one
+  the server starts in `/workspace` included (seen on a real server: "2 of 2"). They share the container's `resources` and the user's Claude plan limits;
 - resources: `memory_mb` 256 to 65536; `cpus` 0.25 to 64 (fractions allowed); `pids` 64 to 32768;
 - `workspace` must be an absolute path.
 
@@ -841,7 +842,13 @@ Precisely (decided in the M6 review):
     its own branch, so two sessions don't edit the same files. They share `/workspace/.git`. That
     is why the workspace must be a repository root (`workspace.git`).
   - **No terminal.** A question nobody has answered then ends the server with an error, where with
-    a terminal it would wait forever in a container that looks healthy. Fail closed.
+    a terminal it would wait forever in a container that looks healthy. Fail closed. Without a
+    terminal the server writes plain timestamped lines ("Connected · <session link>", "Session
+    disconnected", "Shutting down"), with no escape codes: under 1 KB in a 10-minute live run, so
+    Docker's log stays small and readable.
+  - **Its sessions come back.** On start the server brings back the sessions it last served from
+    `/workspace`, so the first session can be an earlier one
+    with an earlier name.
   - **Restarts.** Per Claude Code's documentation, the server exits after about 10 minutes without
     network, and starting it again within about four hours brings its sessions back. Warden doesn't
     restart it (no restart policy): `status` shows it exited, and `warden up` starts it again.
@@ -849,8 +856,8 @@ Precisely (decided in the M6 review):
     questions are answered in the app.
 - **Session.** After verification `up` waits 10 s, then requires the recorded controller to be
   running still.
-  - Running: it prints `Claude Code is running. Its sessions appear in the Claude app and at
-    claude.ai/code, starting with "<name>".` and exits 0. That proves the server started and didn't
+  - Running: it prints `Claude Code is running as "<name>". Start or open its sessions in the
+    Claude app or at claude.ai/code.` and exits 0. That proves the server started and didn't
     give up; it doesn't prove that it is connected, and the message doesn't claim it.
   - Exited: it prints the last 20 lines of the controller's log (through `controller.StripTerminal`
     and `termsafe`), stops the project as in "A failure before verification", and exits 1 with the
@@ -877,7 +884,8 @@ Precisely (decided in the M6 review):
     4. The project is removed with `docker compose -p warden-login down` (never `-v`), also after a
        failure or an interrupt.
   - It refuses while the controller is running ("run warden down first"): two servers in one
-    directory would share one record of their sessions.
+    directory share one record of their sessions. A live run showed it: a second server took the
+    first one's session and the first reported "Session failed".
   - **`up`** runs the login check after its other checks and before it shows the compose file. Not
     signed in: on a terminal it asks `Sign in to Claude now? [y/N]` and on `y` runs the steps above;
     otherwise it exits 1 with the fix `warden login`. The login check can't see the two questions;
@@ -920,6 +928,11 @@ Precisely (decided in the M6 review):
   `CONTROLLER_IMAGE`, and also if any `warden-*` container or network already exists: `up` uses the
   real project name, so the test never touches a Warden that is up. Its containers are recorded
   for the script's trap and `down` always runs at the end.
+- **Manual live check** (once, on the first live run of M8; it needs the Claude app): after
+  `warden up`, start two sessions on the server in the app and ask each for `pwd` and its git
+  branch. The first must be in `/workspace` on the checked-out branch, the second under
+  `/workspace/.claude/worktrees/` on a new branch, and a third must be refused. Then
+  `warden logs controller` must show the session links as plain lines.
 
 ## Prototype results
 
