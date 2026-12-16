@@ -141,11 +141,12 @@ USER 65534:65534
 
 ### Guided `init`
 
-The controller image question (`docs/phase-1.md`, step 6) changes only on `build`:
+The controller image step (`docs/phase-1.md`, step 6) asks these first, whether it then reuses
+the recorded build or builds:
 
 1. For each runtime, in catalog order: `Add Python (uv, Python 3.x.y)? [y/N]`, then Node.js, then Go,
-   then Rust. Each line names the
-   exact version that would be installed.
+   then Rust. Each line names the exact version that would be installed. The default is `y`, shown as `[Y/n]`,
+   for a runtime the usable reference build record has.
 2. For each chosen runtime, a separate question naming the exact hosts:
    `Allow the Python package index (pypi.org, files.pythonhosted.org)? [y/N]`. On `y` those hosts
    are added to `egress.allow`, which the final review shows like every other change.
@@ -159,8 +160,9 @@ The controller image question (`docs/phase-1.md`, step 6) changes only on `build
 
    Without them the agent can run code but can't install packages. `github.com` is never offered
    here: allowing it lets the agent send data almost anywhere.
-3. One summary line, the exact build command and `Build it now? [y/N]`, as today. One build, of
-   the reference Dockerfile with the chosen runtimes appended.
+3. If the recorded build matches, it is reused. Otherwise one summary line, the exact build command
+   and `Build it now? [y/N]`. One build, of the reference Dockerfile with the chosen runtimes
+   appended.
 4. The contract check runs on the final image, whose ID goes into `controller.image`.
 
 Changing the runtimes later means running the guided `init` again (delete `config.json` first;
@@ -335,7 +337,10 @@ Claude login) could be sent anywhere. Run warden egress reset to go back to the 
   (Python, Node.js, Go, Rust: 16 combinations): every rule above; every download
   pinned with a literal checksum per architecture; the fixed order; the reference part byte-identical to the embedded reference Dockerfile.
 - Guided `init`: each question, the registry hosts added only on `y`, the record and its reuse
-  rules, the reference Dockerfile alone when nothing is chosen.
+  rules, the reference Dockerfile alone when nothing is chosen; the `[Y/n]` default from the record; reuse with no build and no image question; a declined
+  build or a missing buildx exiting 1 with nothing written; the tag after a build, and a failed
+  `docker tag` only warning; several domains on one line, a line with one bad entry adding
+  nothing, and the open-egress question writing `allow_all` only on `y`.
 - Config: each `ports` rule has a failing test.
 - Compose: published ports only on the proxy, only `127.0.0.1`, exactly the declared ones.
 - `up` and `status` print each port as `http://warden.localhost:<host_port>`, followed by the
