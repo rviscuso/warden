@@ -51,6 +51,10 @@ type Docker struct {
 // Egress is the proxy's allowlist.
 type Egress struct {
 	Allow []string `json:"allow"`
+	// AllowAll opens egress to any public HTTPS host (warden egress open,
+	// until warden egress reset). The proxy still refuses IP literals,
+	// non-public addresses and other ports.
+	AllowAll bool `json:"allow_all,omitempty"`
 }
 
 // Controller describes the agent container.

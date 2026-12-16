@@ -371,3 +371,25 @@ func TestPortsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) { expectError(t, c.data, c.want) })
 	}
 }
+
+// egress.allow_all: off by default, parsed when set, written only when on,
+// and a boolean only.
+func TestAllowAll(t *testing.T) {
+	c, err := Parse([]byte(validJS))
+	if err != nil || c.Egress.AllowAll {
+		t.Fatalf("default: %+v %v", c, err)
+	}
+	if b, _ := json.Marshal(c.Egress); strings.Contains(string(b), "allow_all") {
+		t.Errorf("written while off: %s", b)
+	}
+	c, err = Parse(mutate(t, func(m map[string]any) { sub(m, "egress")["allow_all"] = true }))
+	if err != nil || !c.Egress.AllowAll {
+		t.Fatalf("set: %+v %v", c, err)
+	}
+	if b, _ := json.Marshal(c.Egress); !strings.Contains(string(b), `"allow_all":true`) {
+		t.Errorf("not written while on: %s", b)
+	}
+	if _, err := Parse(mutate(t, func(m map[string]any) { sub(m, "egress")["allow_all"] = "yes" })); err == nil {
+		t.Error(`"yes" accepted`)
+	}
+}

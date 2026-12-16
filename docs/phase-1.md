@@ -56,7 +56,7 @@ Exit codes: 0 success, 1 a check failed or the operation failed, 2 usage error.
    change: it prints the old and new values and asks `Re-pin to the new daemon? [y/N]` (on stderr).
    Anything but `y` keeps the old pin and exits 1. This happens only after every other check passes.
 
-`check` runs the same checks plus `controller.image`, `daemon.pin` and `host.ports`, read-only: it creates nothing, and fails with
+`check` runs the same checks plus `controller.image`, `daemon.pin`, `host.ports` and `egress.open`, read-only: it creates nothing, and fails with
 "run warden init" if a directory or the state file is missing. It writes nothing.
 
 `state.json` (0600, written atomically) holds:
@@ -283,6 +283,7 @@ Validation (each rule has a failing test):
   - punycode (`xn--…`) labels are allowed;
   - at most 253 characters overall and 63 per label;
   - duplicate entries are an error;
+- `egress.allow_all` (phase 1b) is optional, a boolean, default `false`; `warden egress open` sets it and `warden egress reset` clears it (`docs/phase-1b.md`);
 - `remote_control_name` must match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`: it is the argument after
   `claude --remote-control`, so it never starts with `-` (a flag) or `.`;
 - resources: `memory_mb` 256 to 65536; `cpus` 0.25 to 64 (fractions allowed); `pids` 64 to 32768;
@@ -533,6 +534,7 @@ otherwise exit 0 (warnings don't change the exit code).
 | host.compose | `docker compose version --format json` exits 0 with a non-empty `version` | fail |
 | host.docker-access | The configured socket is accessible to the user | fail, with the fix (add the user to `docker`, log in again); always also prints: "Docker socket access is root-equivalent on this host" |
 | host.shared-mounts | No other container mounts the workspace or a Warden directory | fail, naming each container and mount, with the fix: stop that container or remove the mount |
+| egress.open | On `check` (phase 1b): `egress.allow_all` is off. Passes with "egress.allow_all is off" | warn: "EGRESS OPEN", with the fix: run `warden egress reset` |
 | host.ports | On `check`/`up` (phase 1b): every `controller.ports` `host_port` is free on `127.0.0.1` (Warden listens on it briefly and closes), unless Warden's running proxy publishes it on `127.0.0.1` (`docker inspect` of the recorded proxy ID). Passes with "no ports declared" when there are none | fail: "in use", with the fix: stop what listens there, or choose another `host_port` |
 
 `host.shared-mounts` works like this: list every container, running or stopped
