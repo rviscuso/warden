@@ -304,6 +304,28 @@ func TestUpRevalidatesWorkspace(t *testing.T) {
 	}
 }
 
+// up refuses a workspace that holds the running warden binary, even one
+// that passed at init (the binary moved there since).
+func TestUpRefusesAWorkspaceHoldingTheBinary(t *testing.T) {
+	h := upHost(t)
+	data, err := os.ReadFile(h.cn.Executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(h.ws, "warden")
+	if err := os.WriteFile(exe, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.envHook = func(e *env) { e.executable = func() (string, error) { return exe, nil } }
+	r := h.run("up")
+	if r.code != ExitFail || !strings.Contains(r.stdout+r.stderr, "contains the running warden binary "+exe) || strings.Contains(r.stdout+r.stderr, "Apply?") {
+		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	if h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
+		t.Fatal("started the containers")
+	}
+}
+
 func TestUpNeedsInitsBinary(t *testing.T) {
 	h := upHost(t)
 	os.RemoveAll(filepath.Join(h.stateDir(), "bin"))

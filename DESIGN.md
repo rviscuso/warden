@@ -166,6 +166,7 @@ before checking, and only the resolved path is mounted. Warden refuses a workspa
 - is, is inside, or contains Warden's config, state or share directories;
 - is, is inside, or contains any of the home directory's dotfiles or credential paths: `~/.ssh`, `~/.config`, `~/.local`, `~/.aws`, `~/.azure`, `~/.docker`, `~/.gnupg`, `~/.kube`, `~/.netrc`, `~/.bashrc`, `~/.profile`, `~/.zshrc`;
 - is, is inside, or contains a system directory (`/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/var`, `/boot`, `/proc`, `/sys`, `/dev`, `/run`, `/root`, `/tmp`, `/snap`) or the Docker socket.
+- contains the running `warden` binary (resolved), so the agent can't replace the program the user runs on the host. A workspace beside the binary or inside its folder is allowed: the agent can't reach a parent folder.
 
 Each forbidden path is compared as written, as resolved when it exists, and partially resolved
 (every symlink followed, even a dangling one, with missing components kept as written), so a
