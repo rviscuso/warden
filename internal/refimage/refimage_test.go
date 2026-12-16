@@ -80,6 +80,26 @@ func TestCheckRefuses(t *testing.T) {
 	}
 }
 
+// An image with a CMD passes, as the reference image does with Debian's
+// inherited CMD ["bash"]: Warden sets every container's entrypoint, so the
+// CMD never runs.
+func TestCheckAllowsACmd(t *testing.T) {
+	f := dockertest.New(t)
+	im := good()
+	data, err := json.Marshal(im)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	json.Unmarshal(data, &raw)
+	raw["Config"].(map[string]any)["Cmd"] = []string{"bash"}
+	data, _ = json.Marshal(raw)
+	f.On([]string{"image", "inspect", "--format", "{{json .}}", goodID}, dockertest.Response{Stdout: string(data)})
+	if id, err := Check(ctx, f, goodID, "amd64"); err != nil || id != goodID {
+		t.Fatalf("got %q, %v", id, err)
+	}
+}
+
 func TestCheckNotLocal(t *testing.T) {
 	f := dockertest.New(t)
 	f.On(inspectArgs(goodID), dockertest.Response{ExitCode: 1, Stderr: "Error: No such image: " + goodID})
@@ -255,25 +275,5 @@ func TestBuildStreamsSafely(t *testing.T) {
 	os.WriteFile(b.iidFile(), []byte("latest"), 0o600)
 	if _, err := b.Run(ctx, f, &out); err == nil {
 		t.Fatal("bad iid accepted")
-	}
-}
-
-// An image with a CMD passes, as the reference image does with Debian's
-// inherited CMD ["bash"]: Warden sets every container's entrypoint, so the
-// CMD never runs.
-func TestCheckAllowsACmd(t *testing.T) {
-	f := dockertest.New(t)
-	im := good()
-	data, err := json.Marshal(im)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var raw map[string]any
-	json.Unmarshal(data, &raw)
-	raw["Config"].(map[string]any)["Cmd"] = []string{"bash"}
-	data, _ = json.Marshal(raw)
-	f.On([]string{"image", "inspect", "--format", "{{json .}}", goodID}, dockertest.Response{Stdout: string(data)})
-	if id, err := Check(ctx, f, goodID, "amd64"); err != nil || id != goodID {
-		t.Fatalf("got %q, %v", id, err)
 	}
 }
