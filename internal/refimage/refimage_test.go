@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +132,9 @@ func TestBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := b.SetDockerfile(images.ControllerDockerfile); err != nil {
+		t.Fatal(err)
+	}
 	f := dockertest.New(t)
 	args := b.Args()
 	want := []string{"buildx", "build", "--progress=plain", "--iidfile", filepath.Join(st, "build", strings.Repeat("07", 16), "iid"), filepath.Join(st, "build", strings.Repeat("07", 16), "context")}
@@ -209,7 +214,7 @@ func TestReusable(t *testing.T) {
 	}
 	script(t, f, goodID, good())
 	got, err := Reusable(ctx, f, st, "amd64")
-	if err != nil || got == nil || *got != rec {
+	if err != nil || got == nil || !reflect.DeepEqual(*got, rec) {
 		t.Fatalf("got %v, %v", got, err)
 	}
 
@@ -255,6 +260,9 @@ func TestBuildStreamsSafely(t *testing.T) {
 	st := stateDir(t)
 	b, err := Prepare(st, os.Getuid(), nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetDockerfile(images.ControllerDockerfile); err != nil {
 		t.Fatal(err)
 	}
 	defer b.Remove()
@@ -326,5 +334,68 @@ func TestBuildRunnerRefusesARunnerWithoutScoping(t *testing.T) {
 	defer b.Remove()
 	if _, err := b.Runner(onlyRun{dockertest.New(t)}, os.Getuid()); err == nil {
 		t.Fatal("a runner that would use the shared Docker config was accepted")
+	}
+}
+
+// The context gets exactly the Dockerfile given, once; Run refuses a
+// context without one.
+func TestSetDockerfile(t *testing.T) {
+	st := stateDir(t)
+	df, err := images.Dockerfile([]string{"python"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Prepare(st, os.Getuid(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Remove()
+	f := dockertest.New(t)
+	if _, err := b.Run(ctx, f, io.Discard); err == nil || len(f.Calls) != 0 {
+		t.Fatalf("built without a Dockerfile: %v %v", err, f.Calls)
+	}
+	if err := b.SetDockerfile(nil); err == nil {
+		t.Fatal("an empty Dockerfile was accepted")
+	}
+	if err := b.SetDockerfile(df); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(b.Context(), "Dockerfile"))
+	if err != nil || !bytes.Equal(got, df) {
+		t.Fatalf("context Dockerfile differs: %v", err)
+	}
+	if fi, _ := os.Stat(filepath.Join(b.Context(), "Dockerfile")); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+	if err := b.SetDockerfile(images.ControllerDockerfile); err == nil {
+		t.Fatal("replaced the Dockerfile")
+	}
+}
+
+// A record is reusable only for the Dockerfile this binary generates for
+// the runtimes it records.
+func TestReusableWithRuntimes(t *testing.T) {
+	st := stateDir(t)
+	f := dockertest.New(t)
+	script(t, f, goodID, good())
+	sum, err := images.DockerfileSHA256For([]string{"python"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := Record{ImageID: goodID, DockerfileSHA256: sum, Runtimes: []string{"python"}, BuiltAt: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
+	SaveRecord(st, rec)
+	if got, err := Reusable(ctx, f, st, "amd64"); err != nil || got == nil || !reflect.DeepEqual(got.Runtimes, []string{"python"}) {
+		t.Fatalf("python build: %v %v", got, err)
+	}
+	// The reference Dockerfile's checksum with python recorded: not reusable.
+	rec.DockerfileSHA256 = images.DockerfileSHA256()
+	SaveRecord(st, rec)
+	if got, err := Reusable(ctx, f, st, "amd64"); got != nil || err == nil {
+		t.Fatalf("mismatched checksum: %v %v", got, err)
+	}
+	// A runtime this binary doesn't know: an error, not a default.
+	os.WriteFile(RecordFile(st), []byte(`{"image_id":"`+goodID+`","dockerfile_sha256":"`+sum+`","runtimes":["cobol"],"built_at":"2026-12-16T00:00:00Z"}`), 0o600)
+	if got, err := Reusable(ctx, f, st, "amd64"); got != nil || err == nil || !strings.Contains(err.Error(), "cobol") {
+		t.Fatalf("unknown runtime: %v %v", got, err)
 	}
 }

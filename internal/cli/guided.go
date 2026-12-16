@@ -492,6 +492,9 @@ func (g *guide) build() (string, error) {
 		g.refuse("%s", refimage.BuildxHint)
 		return "", nil
 	}
+	if err := b.SetDockerfile(images.ControllerDockerfile); err != nil {
+		return "", err
+	}
 	g.say("Reference image: %s.", ref)
 	g.say("    docker %s", strings.Join(b.Args(), " "))
 	ok, err := g.yes("Build it now?")
@@ -513,7 +516,7 @@ func (g *guide) build() (string, error) {
 		g.refuse("the built image %s %v", id, err)
 		return "", nil
 	}
-	if err := refimage.SaveRecord(g.dirs.State, refimage.Record{ImageID: id, DockerfileSHA256: images.DockerfileSHA256(), BuiltAt: g.e.now().UTC()}); err != nil {
+	if err := refimage.SaveRecord(g.dirs.State, refimage.Record{ImageID: id, DockerfileSHA256: images.DockerfileSHA256(), Runtimes: []string{}, BuiltAt: g.e.now().UTC()}); err != nil {
 		return "", err
 	}
 	g.say("  ✓ built %s", id)

@@ -41,7 +41,9 @@ FROM base AS claude-arm64
 ADD --checksum=sha256:9796dd26899337f687739a0b39a7353b639f062a3436a7b941fcf19a1b757a9b --chmod=0755 \
     https://downloads.claude.ai/claude-code-releases/2.1.309/linux-arm64/claude /usr/local/bin/claude
 
-FROM claude-${TARGETARCH}
+# Named so that runtime stages (docs/phase-1b.md) can build on it in the same
+# file; built alone, the name changes nothing.
+FROM claude-${TARGETARCH} AS reference
 
 # Warden mounts the agent home over /home/agent and the workspace over
 # /workspace, and sets DISABLE_AUTOUPDATER itself too.
