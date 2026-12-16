@@ -202,7 +202,8 @@ func checkEmpty(dir string) error {
 	return &paths.DirError{
 		Path:    dir,
 		Problem: fmt.Sprintf("must be empty but contains %s (Warden's docker CLI config must not name credential helpers or plugins)", strings.Join(names, ", ")),
-		Fix:     "rm -r " + paths.ShellQuote(dir) + " (Warden recreates it empty)",
+		// Only init recreates it: check and up create nothing.
+		Fix: "rm -r " + paths.ShellQuote(dir) + " && warden init",
 	}
 }
 
