@@ -312,3 +312,14 @@ func TestEgressNeedsAConfig(t *testing.T) {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}
 }
+
+// The main help says what the agent reaches and what is exposed, and
+// lists warden egress.
+func TestHelpNamesEgressAndPorts(t *testing.T) {
+	r := newHost(t).run("--help")
+	for _, want := range []string{"reaches only the domains you allow", "exposes only the ports\nyou declare, on 127.0.0.1.", "\n  egress "} {
+		if !strings.Contains(r.stdout+r.stderr, want) {
+			t.Errorf("help lacks %q:\n%s%s", want, r.stdout, r.stderr)
+		}
+	}
+}
