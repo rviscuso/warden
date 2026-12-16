@@ -25,13 +25,13 @@ Decided in review (2026-12-16):
 | Build | One Dockerfile: the reference Dockerfile unchanged (its final stage named), then the runtime steps. A second build `FROM` the reference image ID doesn't work under BuildKit (tested on a real host) |
 | Next.js | Not a runtime: it is a project dependency. Node.js and the npm registry are enough |
 | Ports | Moved forward from phase 3 into this phase |
-| Open egress | Only as a learning mode, from `up --learn` until `down`, never a saved setting; the allowlist stays the default |
+| Open egress | Only as a learning mode, from `up --learn` until a plain `up` or `down`, never a saved setting; the allowlist stays the default |
 | Rust | rustup, the Rust project's recommended installer, pinned |
 | Changing runtimes later | Run the guided `init` again; no separate command |
 | Image size | No warning |
 | Port binding | `127.0.0.1` only, for every user |
 | Port URLs | Printed as `http://warden.localhost:<host_port>`, so the agent's page doesn't share `localhost` cookies, with a reminder that the page runs outside the sandbox |
-| Learning mode end | Only `warden down`; no time limit |
+| Learning mode end | `warden down`, or an `up` without `--learn` (after a notice before Apply); no time limit |
 | Spec | This file, separate from `docs/phase-1.md` |
 
 ## Runtimes
@@ -259,10 +259,10 @@ host 127.0.0.1:<host_port> ──published──▶ warden-proxy :<port> ──s
 ## Egress learning
 
 Building an allowlist by trial and error is slow: the agent fails, the user reads the proxy log,
-edits `egress.allow`, runs `up` again. Learning mode opens egress until `down` and records what was
-used, so the allowlist can be built from what the project actually needs. It is never a saved
-setting: `config.json` has no field for it. A learning run lasts until `warden down`, and the
-next `up` after that is restricted again unless it passes `--learn`.
+edits `egress.allow`, runs `up` again. Learning mode opens egress while the running proxy was
+started by `up --learn`, and records what was used, so the allowlist can be built from what the
+project actually needs. It is never a saved setting: `config.json` has no field for it. Each `up`
+says whether it learns: `up --learn` starts or keeps it, and a plain `up` or `warden down` ends it.
 
 ### What stays enforced
 
@@ -282,13 +282,17 @@ Mount validation, hardening, the UID and post-start verification don't change.
   covers it.
 - Before `Apply? [y/N]`, `up` prints, on its own lines:
   `LEARNING MODE: for this run the agent can reach any public HTTPS host. Anything it can read
-  (the workspace, its Claude login) could be sent anywhere. Only warden down ends it.`
+  (the workspace, its Claude login) could be sent anywhere. Run warden up without --learn, or
+  warden down, to end it.`
 - State records it (`controller.learning_since`). `status` prints `LEARNING MODE since <time>` at
   the top, and `check` reports `egress.learning` as a warning while the running proxy learns.
-- It ends only with `warden down` (decided in review): no time limit. An `up` without `--learn`
-  during a learning run keeps learning mode (its compose file still passes `--learn`, so the diff
-  shows no change to it) and prints `Learning mode is still on; warden down ends it.` The next `up`
-  after `down` is restricted again unless it passes `--learn`.
+- No time limit. `up --learn` during a learning run keeps it on and keeps `learning_since`.
+- An `up` without `--learn` during a learning run ends it (decided in review: a mode that a
+  plain `up` silently keeps is easy to forget). Its compose file drops `--learn`, so the diff shows
+  the proxy changing, and before `Apply? [y/N]` it prints `This ends learning mode. Learned hosts
+  are kept; run warden allow to review them.` Answering `n` changes nothing, and learning stays on.
+  On `y`, the learned hosts are merged first (below), then the proxy is replaced, and
+  `learning_since` is cleared only once the new proxy is verified.
 
 ### What the proxy records
 
@@ -342,6 +346,9 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
   IP literals and other ports are still refused.
 - `up --learn`: the warning, the state, the merge into `learned.json` before the proxy is replaced
   or removed, and `up`/`down` stopping when that read fails. `status` and `check` show it.
+- A plain `up` during a learning run: the notice, `--learn` gone from the diff, `n` leaving
+  learning on, and `y` merging, replacing the proxy, then clearing `learning_since`. `up --learn`
+  during a learning run keeps `learning_since`.
 - `warden allow`: ordering, `y`/`n` handling, the config diff, atomic write, no wildcards added,
   nothing changed without a terminal.
 - Live tests (opt-in, like the reference build): build with each runtime and run `python3 -V`,
@@ -355,5 +362,6 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
 None left. Resolved in review (2026-12-16): `FROM` an image ID doesn't work under BuildKit, so one
 combined Dockerfile (see Build); Rust through rustup; the uv settings above; changing runtimes by
 running the guided `init` again; no size warning; `127.0.0.1` only; port URLs on
-`warden.localhost` with a reminder that the page runs outside the sandbox; learning mode ends only
-with `warden down`.
+`warden.localhost` with a reminder that the page runs outside the sandbox; learning mode ends
+with `warden down` or an `up` without `--learn` (first decided as `down` only, then changed: a
+plain `up` is how config changes are applied, and silently staying open is easy to forget).
