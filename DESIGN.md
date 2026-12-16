@@ -208,7 +208,7 @@ runs skip the step until it expires; `warden login` repeats it on demand.
   - Hostnames on the allowlist only; a leading dot allows subdomains. IP literals are refused.
   - Resolves names itself and refuses private, loopback, link-local and other non-public addresses, so an allowed name can't be pointed at the host or a metadata service.
   - Logs every connection when it opens and when it closes, with bytes and duration.
-- **Allowlist** lives in Warden's config. Changing it is a change to the sandbox, so it goes through approval. `warden up --learn` (phase 1b) lifts only the allowlist check until `warden down` and records the hosts used; `warden allow` offers them for the allowlist one by one. It is never a saved setting.
+- **Allowlist** lives in Warden's config. Changing it is a change to the sandbox, so it goes through approval. `warden up --learn` (phase 1b) lifts only the allowlist check until `warden down` or an `up` without `--learn`, and records the hosts used; `warden allow` offers them for the allowlist one by one. It is never a saved setting.
 - **Ports**: none by default. Phase 1b adds declared controller ports, bound to `127.0.0.1` only and forwarded by the proxy container, so the controller stays on the internal network. Their URLs use `warden.localhost`, and Warden reminds the user that a page opened in a browser runs outside the sandbox.
 - **Production** lives on a separate network with no route from the sandbox.
 
