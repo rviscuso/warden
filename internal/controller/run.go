@@ -286,11 +286,13 @@ func Up(env Env) error {
 		RemoteControlName: cfg.Controller.RemoteControlName,
 		Resources:         hardening.Resources{MemoryMB: res.MemoryMB, CPUs: res.CPUs, Pids: res.PIDs},
 		Host:              hardening.Host{MPTCP: mptcp},
+		Ports:             cfg.Controller.Ports,
 	})
 	if err != nil {
 		return err
 	}
-	b, err := compose.Render(f, compose.Policy{UID: env.UID, GID: env.GID, Socket: cfg.Docker.Socket, MPTCP: mptcp})
+	b, err := compose.Render(f, compose.Policy{UID: env.UID, GID: env.GID, Socket: cfg.Docker.Socket, MPTCP: mptcp,
+		Ports: cfg.Controller.Ports, PortService: "proxy"})
 	if err != nil {
 		return err
 	}
@@ -361,6 +363,11 @@ func Up(env Env) error {
 		}
 	}
 	fmt.Fprintln(env.Stdout, "Verified warden-proxy and warden-controller: your UID and GID, no capabilities, no new privileges.")
+	ports, err := appliedPorts(c.AppliedCompose)
+	if err != nil {
+		return err
+	}
+	printPorts(env.Stdout, ports)
 
 	sessionNote(env.Stdout, cfg.Controller.RemoteControlName)
 	return nil
@@ -512,6 +519,8 @@ type StatusReport struct {
 	} `json:"daemon"`
 	Containers []ContainerStatus `json:"containers"`
 	Incident   string            `json:"incident,omitempty"` // evidence of a failed verification
+	// Ports are the declared ports, while the proxy up started runs.
+	Ports []PortURL `json:"ports,omitempty"`
 }
 
 // Status reports the pin and both containers.
@@ -536,6 +545,11 @@ func Status(env Env, jsonOut bool) error {
 		}
 		rep.Containers = append(rep.Containers, cs)
 	}
+	if c != nil && len(rep.Containers) == 2 && rep.Containers[0].Recorded && rep.Containers[0].State == "running" {
+		if rep.Ports, err = appliedPorts(c.AppliedCompose); err != nil {
+			return err
+		}
+	}
 	if jsonOut {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
@@ -552,6 +566,10 @@ func Status(env Env, jsonOut bool) error {
 			who = "NOT started by Warden: its ID isn't the one up recorded"
 		}
 		fmt.Fprintf(env.Stdout, "%s: %s, started %s, image %s, ID %s (%s)\n", cs.Name, cs.State, cs.StartedAt, cs.Image, cs.ID[:12], who)
+	}
+	if len(rep.Ports) > 0 {
+		fmt.Fprintln(env.Stdout)
+		printPorts(env.Stdout, rep.Ports)
 	}
 	if rep.Incident != "" {
 		fmt.Fprintf(env.Stdout, "\nIncident: a post-start verification failed; the stopped containers are kept. Evidence: %s\nInspect them, then run warden down.\n", rep.Incident)

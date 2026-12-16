@@ -17,6 +17,8 @@ func defineProbe(fs *flag.FlagSet) func(*env, []string) int {
 	fs.StringVar(&o.DNSHost, "dns-host", "", "an outside `host`name that must not resolve")
 	fs.StringVar(&o.Route, "route", "", "an outside `IP:port` that must not be reachable")
 	fs.StringVar(&o.Dir, "dir", "", "the bind-mounted `directory`")
+	fs.StringVar(&o.Forward, "forward", "", "the proxy's `host:port` forwarded to this container's same port")
+	fs.StringVar(&o.Other, "other", "", "a proxy `host:port` with no forward: must refuse")
 	return func(e *env, pos []string) int {
 		if e.getenv("WARDEN_ROLE") != "canary" {
 			fmt.Fprintln(e.stderr, "warden probe: refusing to run: WARDEN_ROLE=canary is not set (this command runs only inside Warden's canary container)")

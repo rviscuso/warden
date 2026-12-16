@@ -71,8 +71,10 @@ type env struct {
 	// the canary (init, check)
 	executable   func() (string, error)
 	canaryListen func(network, address string) (net.Listener, error)
-	rand         io.Reader              // nil: crypto/rand
-	probeEnv     func() canary.ProbeEnv // nil: canary.DefaultProbeEnv
+	rand         io.Reader // nil: crypto/rand
+	// hostListen opens a listener on the host for host.ports (check, up).
+	hostListen func(network, address string) (net.Listener, error)
+	probeEnv   func() canary.ProbeEnv // nil: canary.DefaultProbeEnv
 
 	// warden proxy
 	listen   func(address string) (net.Listener, error)
@@ -119,6 +121,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		},
 		executable: os.Executable,
 		canaryListen: func(network, address string) (net.Listener, error) {
+			return netx.Listen(context.Background(), network, address)
+		},
+		hostListen: func(network, address string) (net.Listener, error) {
 			return netx.Listen(context.Background(), network, address)
 		},
 		resolver: net.DefaultResolver,

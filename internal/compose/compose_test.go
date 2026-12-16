@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rviscuso/warden/internal/config"
 	"github.com/rviscuso/warden/internal/hardening"
 )
 
@@ -221,7 +222,7 @@ func TestValidateRefusesRootPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []Policy{{0, 1000, sock, hardening.MPTCPPresent}, {1000, 0, sock, hardening.MPTCPPresent}} {
+	for _, p := range []Policy{{UID: 0, GID: 1000, Socket: sock, MPTCP: hardening.MPTCPPresent}, {UID: 1000, GID: 0, Socket: sock, MPTCP: hardening.MPTCPPresent}} {
 		if err := Validate(b, p); err == nil {
 			t.Errorf("policy %+v accepted", p)
 		}
@@ -349,5 +350,111 @@ func TestValidateRefusesDollar(t *testing.T) {
 	bad := strings.Replace(string(b), `"warden-test"`, `"warden-$x"`, 1)
 	if err := Validate([]byte(bad), pol); err == nil || !strings.Contains(err.Error(), `contains "$"`) {
 		t.Errorf("Validate: %v", err)
+	}
+}
+
+var declared = []config.Port{{Port: 3000, HostPort: 3000}, {Port: 5173, HostPort: 8080}}
+
+func portsPolicy() Policy {
+	p := pol
+	p.Ports, p.PortService = declared, "proxy"
+	return p
+}
+
+func withPorts(t *testing.T) File {
+	t.Helper()
+	f := validFile(t)
+	s := f.Services["proxy"]
+	s.Ports = Published(declared)
+	f.Services["proxy"] = s
+	return f
+}
+
+func TestPortsRendered(t *testing.T) {
+	b, err := Render(withPorts(t), portsPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"target": 3000`, `"published": "3000"`, `"target": 5173`, `"published": "8080"`, `"host_ip": "127.0.0.1"`, `"protocol": "tcp"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("rendered file lacks %s:\n%s", want, b)
+		}
+	}
+	if strings.Count(string(b), `"host_ip"`) != 2 {
+		t.Error("want exactly the two declared ports")
+	}
+	// No declared ports: no ports key at all.
+	b, err = Render(validFile(t), pol)
+	if err != nil || strings.Contains(string(b), `"ports"`) {
+		t.Fatalf("%v\n%s", err, b)
+	}
+}
+
+// Published ports: only on the proxy, only on 127.0.0.1, exactly the
+// declared ones.
+func TestPortsRefused(t *testing.T) {
+	render := func(t *testing.T, f File, p Policy) []byte {
+		t.Helper()
+		b, err := json.MarshalIndent(f, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	edit := func(fn func(*File)) File {
+		f := withPorts(t)
+		fn(&f)
+		return f
+	}
+	setPorts := func(svc string, m []PortMapping) func(*File) {
+		return func(f *File) { s := f.Services[svc]; s.Ports = m; f.Services[svc] = s }
+	}
+	one := func(target int, published, ip, proto string) []PortMapping {
+		return append(Published(declared[:1]), PortMapping{Target: target, Published: published, HostIP: ip, Protocol: proto})
+	}
+	for name, c := range map[string]struct {
+		f    File
+		p    Policy
+		want string
+	}{
+		"none declared":         {withPorts(t), pol, "no port is declared"},
+		"on another service":    {edit(func(f *File) { setPorts("probe", Published(declared))(f) }), portsPolicy(), "service probe: ports: no port is declared"},
+		"all interfaces":        {edit(setPorts("proxy", one(5173, "8080", "0.0.0.0", "tcp"))), portsPolicy(), "host_ip 0.0.0.0: only 127.0.0.1"},
+		"no address":            {edit(setPorts("proxy", one(5173, "8080", "", "tcp"))), portsPolicy(), "only 127.0.0.1"},
+		"IPv6 any":              {edit(setPorts("proxy", one(5173, "8080", "::", "tcp"))), portsPolicy(), "only 127.0.0.1"},
+		"udp":                   {edit(setPorts("proxy", one(5173, "8080", LoopbackIP, "udp"))), portsPolicy(), "protocol udp"},
+		"another target":        {edit(setPorts("proxy", one(22, "8080", LoopbackIP, "tcp"))), portsPolicy(), "target 22"},
+		"another host port":     {edit(setPorts("proxy", one(5173, "80", LoopbackIP, "tcp"))), portsPolicy(), `published 80`},
+		"a missing port":        {edit(setPorts("proxy", Published(declared[:1]))), portsPolicy(), "exactly the 2 declared ports"},
+		"an extra port":         {edit(setPorts("proxy", Published(append(declared, config.Port{Port: 9000, HostPort: 9000})))), portsPolicy(), "exactly the 2 declared ports"},
+		"none published":        {validFile(t), portsPolicy(), "must publish the 2 declared ports"},
+		"no service to publish": {withPorts(t), func() Policy { p := portsPolicy(); p.PortService = "gateway"; return p }(), "ports: no port is declared"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := Validate(render(t, c.f, c.p), c.p)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want an error containing %q", err, c.want)
+			}
+		})
+	}
+	// The short syntax and extra keys, on the bytes.
+	for name, fn := range map[string]func(top, s map[string]any){
+		"short syntax": func(_, s map[string]any) { s["ports"] = []any{"127.0.0.1:3000:3000", "127.0.0.1:8080:5173"} },
+		"extra key": func(_, s map[string]any) {
+			s["ports"] = []any{
+				map[string]any{"target": 3000, "published": "3000", "host_ip": "127.0.0.1", "protocol": "tcp", "mode": "host"},
+				map[string]any{"target": 5173, "published": "8080", "host_ip": "127.0.0.1", "protocol": "tcp"},
+			}
+		},
+		"a port range": func(_, s map[string]any) {
+			s["ports"] = []any{
+				map[string]any{"target": 3000, "published": "3000-3010", "host_ip": "127.0.0.1", "protocol": "tcp"},
+				map[string]any{"target": 5173, "published": "8080", "host_ip": "127.0.0.1", "protocol": "tcp"},
+			}
+		},
+	} {
+		if err := Validate(mutate(t, fn), portsPolicy()); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

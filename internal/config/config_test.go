@@ -302,3 +302,72 @@ func TestRuntimeImageRemoved(t *testing.T) {
 	// A case variant is still refused, by the strict decoder.
 	expectError(t, mutate(t, func(m map[string]any) { m["Runtime_image"] = "x" }), "Runtime_image")
 }
+
+func withPorts(t *testing.T, ports ...map[string]any) []byte {
+	t.Helper()
+	return mutate(t, func(m map[string]any) {
+		list := []any{}
+		for _, p := range ports {
+			list = append(list, p)
+		}
+		sub(m, "controller")["ports"] = list
+	})
+}
+
+func TestPortsValid(t *testing.T) {
+	c, err := Parse(withPorts(t, map[string]any{"port": 3000}, map[string]any{"port": 5173, "host_port": 8080}, map[string]any{"port": 80, "host_port": 8081}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Port{{3000, 3000}, {5173, 8080}, {80, 8081}}
+	if len(c.Controller.Ports) != len(want) {
+		t.Fatalf("ports %+v", c.Controller.Ports)
+	}
+	for i := range want {
+		if c.Controller.Ports[i] != want[i] {
+			t.Fatalf("ports %+v, want %+v", c.Controller.Ports, want)
+		}
+	}
+	// None declared: none, and none written back.
+	c, err = Parse([]byte(validJS))
+	if err != nil || len(c.Controller.Ports) != 0 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if b, _ := json.Marshal(c); strings.Contains(string(b), "ports") {
+		t.Fatalf("ports written: %s", b)
+	}
+}
+
+// Each ports rule has a failing case.
+func TestPortsRefused(t *testing.T) {
+	p := func(port, host int) map[string]any {
+		m := map[string]any{"port": port}
+		if host != 0 {
+			m["host_port"] = host
+		}
+		return m
+	}
+	nine := make([]map[string]any, 9)
+	for i := range nine {
+		nine[i] = p(3000+i, 0)
+	}
+	for name, c := range map[string]struct {
+		data []byte
+		want string
+	}{
+		"too many":           {withPorts(t, nine...), "at most 8 ports, got 9"},
+		"port 0":             {withPorts(t, p(0, 3000)), "controller.ports[0].port: must be between 1 and 65535, got 0"},
+		"port too high":      {withPorts(t, p(65536, 3000)), "must be between 1 and 65535, got 65536"},
+		"the proxy's port":   {withPorts(t, p(3128, 4000)), "3128 is the egress proxy's port"},
+		"port twice":         {withPorts(t, p(3000, 4000), p(3000, 4001)), "controller.ports[1].port: 3000 is declared twice"},
+		"privileged host":    {withPorts(t, p(3000, 80)), "controller.ports[0].host_port: must be between 1024 and 65535"},
+		"privileged default": {withPorts(t, p(80, 0)), "host_port: must be between 1024 and 65535 (it defaults to port), got 80"},
+		"host port too high": {withPorts(t, p(3000, 70000)), "got 70000"},
+		"host port twice":    {withPorts(t, p(3000, 0), p(3001, 3000)), "controller.ports[1].host_port: 3000 is declared twice"},
+		"an address":         {withPorts(t, map[string]any{"port": 3000, "host_ip": "0.0.0.0"}), "unknown field"},
+		"a port as a string": {withPorts(t, map[string]any{"port": "3000"}), "cannot unmarshal"},
+		"a key's other case": {withPorts(t, map[string]any{"Port": 3000}), "Port"},
+	} {
+		t.Run(name, func(t *testing.T) { expectError(t, c.data, c.want) })
+	}
+}

@@ -860,3 +860,114 @@ func TestControllerImageByDigestShowsTheID(t *testing.T) {
 	h.fake.On([]string{"image", "inspect", "--format", "{{json .}}", ref}, dockertest.Response{Stdout: h.fixture("image-inspect-good.json")})
 	expect(t, h.run(), "controller.image", Pass, ref+" is sha256:"+strings.Repeat("0", 64))
 }
+
+// declarePorts adds controller.ports to the harness config.
+func (h *harness) declarePorts(ports string) {
+	h.t.Helper()
+	file := filepath.Join(h.root, "config/warden/config.json")
+	cfg, err := os.ReadFile(file)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	out := strings.Replace(string(cfg), `"remote_control_name": "warden",`, `"remote_control_name": "warden", "ports": `+ports+`,`, 1)
+	if out == string(cfg) {
+		h.t.Fatal("no place for ports in the config")
+	}
+	h.write("config/warden/config.json", out, 0o600)
+}
+
+// busyListen fails for the given addresses, and listens for real (on a
+// free port) otherwise.
+func busyListen(busy ...string) func(string, string) (net.Listener, error) {
+	return func(network, addr string) (net.Listener, error) {
+		if slices.Contains(busy, addr) {
+			return nil, errors.New("bind: address already in use")
+		}
+		return net.Listen(network, "127.0.0.1:0")
+	}
+}
+
+func TestHostPorts(t *testing.T) {
+	t.Run("only in check mode", func(t *testing.T) {
+		h := newHarness(t)
+		h.declarePorts(`[{"port": 3000}]`)
+		if slices.Contains(ids(h.run()), "host.ports") {
+			t.Fatal("init ran host.ports")
+		}
+	})
+	t.Run("none declared", func(t *testing.T) {
+		h := newHarness(t)
+		h.env.Mode = ModeCheck
+		expect(t, h.run(), "host.ports", Pass, "no ports declared")
+	})
+	t.Run("free", func(t *testing.T) {
+		h := newHarness(t)
+		h.env.Mode = ModeCheck
+		h.declarePorts(`[{"port": 3000}, {"port": 5173, "host_port": 8080}]`)
+		var asked []string
+		h.env.HostListen = func(network, addr string) (net.Listener, error) {
+			asked = append(asked, network+" "+addr)
+			return net.Listen(network, "127.0.0.1:0")
+		}
+		expect(t, h.run(), "host.ports", Pass, "free: 127.0.0.1:3000, 127.0.0.1:8080")
+		if strings.Join(asked, ",") != "tcp 127.0.0.1:3000,tcp 127.0.0.1:8080" {
+			t.Fatalf("listened on %v", asked)
+		}
+	})
+	t.Run("in use", func(t *testing.T) {
+		h := newHarness(t)
+		h.env.Mode = ModeCheck
+		h.declarePorts(`[{"port": 3000}, {"port": 5173, "host_port": 8080}]`)
+		h.env.HostListen = busyListen("127.0.0.1:8080")
+		r := expect(t, h.run(), "host.ports", Fail, "in use: 127.0.0.1:8080 (bind: address already in use)")
+		if !strings.Contains(r.Fix, "host_port") {
+			t.Fatalf("fix %q", r.Fix)
+		}
+	})
+	t.Run("no listener", func(t *testing.T) {
+		h := newHarness(t)
+		h.env.Mode = ModeCheck
+		h.declarePorts(`[{"port": 3000}]`)
+		expect(t, h.run(), "host.ports", Fail, "cannot test the ports")
+	})
+}
+
+// A port Warden's own running proxy publishes passes; one another
+// container holds fails, and so does one when the proxy can't be checked.
+func TestHostPortsHeldByWardensProxy(t *testing.T) {
+	pID, cID := fixtureIDs[0], fixtureIDs[1]
+	inspect := []string{"inspect", "--type", "container", "--format", "{{json .NetworkSettings.Ports}}", pID}
+	setup := func(t *testing.T) *harness {
+		h := newHarness(t)
+		h.run() // init: the canary state check needs
+		h.env.Mode = ModeCheck
+		h.declarePorts(`[{"port": 3000}, {"port": 5173, "host_port": 8080}]`)
+		h.env.HostListen = busyListen("127.0.0.1:3000", "127.0.0.1:8080")
+		return h
+	}
+	t.Run("held", func(t *testing.T) {
+		h := setup(t)
+		h.recordUp(pID, cID)
+		h.fake.On(inspect, dockertest.Response{Stdout: `{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":"3000"}],"5173/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}],"3128/tcp":null}`})
+		expect(t, h.run(), "host.ports", Pass, "held by Warden's running proxy: 127.0.0.1:3000, 127.0.0.1:8080")
+	})
+	t.Run("published on another address", func(t *testing.T) {
+		h := setup(t)
+		h.recordUp(pID, cID)
+		h.fake.On(inspect, dockertest.Response{Stdout: `{"3000/tcp":[{"HostIp":"0.0.0.0","HostPort":"3000"}],"5173/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}]}`})
+		expect(t, h.run(), "host.ports", Fail, "in use: 127.0.0.1:3000")
+	})
+	t.Run("not up", func(t *testing.T) {
+		h := setup(t)
+		expect(t, h.run(), "host.ports", Fail, "in use: 127.0.0.1:3000")
+		if h.fake.Called(inspect) {
+			t.Fatal("inspected a proxy that isn't recorded")
+		}
+	})
+	t.Run("inspect fails", func(t *testing.T) {
+		h := setup(t)
+		h.recordUp(pID, cID)
+		h.fake.On(inspect, dockertest.Response{ExitCode: 1, Stderr: "No such container"})
+		expect(t, h.run(), "host.ports", Fail, "Warden's own proxy can't be checked")
+	})
+}

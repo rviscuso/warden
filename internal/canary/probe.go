@@ -8,6 +8,7 @@ package canary
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/rviscuso/warden/internal/netx"
 )
 
 // Timeouts (docs/phase-1.md).
@@ -35,7 +38,7 @@ var Keys = []string{
 	"caps_eff", "caps_bnd", "nnp", "seccomp", "uid", "gid", "groups",
 	"memory_max", "memory_swap_max", "pids_max", "cpu_max", "apparmor",
 	"rootfs", "tmp_write", "tmp_mount", "mptcp", "mptcp_socket",
-	"no_route", "no_dns", "no_host", "proxy_allow", "proxy_deny", "owner",
+	"no_route", "no_dns", "no_host", "proxy_allow", "proxy_deny", "forward", "forward_other", "owner",
 }
 
 // ProbeOptions are warden probe's flags.
@@ -46,6 +49,9 @@ type ProbeOptions struct {
 	DNSHost   string // must not resolve
 	Route     string // IP:port that must not be reachable
 	Dir       string // the bind-mounted directory: control file in, owner file out
+	// Forward and Other are the proxy's host:port for a declared forward
+	// (to this container's ForwardPort) and for a port with no forward.
+	Forward, Other string
 }
 
 // ProbeEnv is what the probe touches. Tests replace it.
@@ -59,7 +65,9 @@ type ProbeEnv struct {
 		DialContext(ctx context.Context, network, address string) (net.Conn, error)
 	}
 	// MPTCPSocket opens and closes an MPTCP socket, returning the error.
-	MPTCPSocket                         func() error
+	MPTCPSocket func() error
+	// Listen opens the listener the declared forward must reach.
+	Listen                              func(network, address string) (net.Listener, error)
 	ControlWait, ProxyWait, StepTimeout time.Duration
 }
 
@@ -71,6 +79,9 @@ func DefaultProbeEnv() ProbeEnv {
 		Resolver:    net.DefaultResolver,
 		Dialer:      &net.Dialer{},
 		MPTCPSocket: mptcpSocket,
+		Listen: func(network, address string) (net.Listener, error) {
+			return netx.Listen(context.Background(), network, address)
+		},
 		ControlWait: ControlWait, ProxyWait: ProxyWait, StepTimeout: StepTimeout,
 	}
 }
@@ -80,6 +91,7 @@ func (o ProbeOptions) Validate() error {
 	for name, v := range map[string]string{
 		"--proxy": o.Proxy, "--allow-host": o.AllowHost, "--deny-host": o.DenyHost,
 		"--dns-host": o.DNSHost, "--route": o.Route, "--dir": o.Dir,
+		"--forward": o.Forward, "--other": o.Other,
 	} {
 		if v == "" {
 			return fmt.Errorf("%s is required", name)
@@ -164,11 +176,19 @@ func Probe(ctx context.Context, o ProbeOptions, env ProbeEnv, w io.Writer) error
 	}
 
 	if err := waitProxy(ctx, env, o.Proxy); err != nil {
-		obs["proxy_allow"] = "error: " + err.Error()
-		obs["proxy_deny"] = "error: " + err.Error()
+		for _, k := range []string{"proxy_allow", "proxy_deny", "forward", "forward_other"} {
+			obs[k] = "error: " + err.Error()
+		}
 	} else {
 		obs["proxy_allow"] = connect(ctx, env, o.Proxy, o.AllowHost+":443")
 		obs["proxy_deny"] = connect(ctx, env, o.Proxy, o.DenyHost+":443")
+		obs["forward"] = forwarded(ctx, env, o.Forward)
+		if c, err := dial(ctx, env, o.Other); err == nil {
+			c.Close()
+			obs["forward_other"] = "connected"
+		} else {
+			obs["forward_other"] = "failed: " + err.Error()
+		}
 	}
 
 	if err := env.WriteFile(filepath.Join(o.Dir, "owner"), []byte("canary")); err != nil {
@@ -316,6 +336,51 @@ func connect(ctx context.Context, env ProbeEnv, proxy, target string) string {
 	}
 	resp.Body.Close()
 	return fmt.Sprintf("status=%d", resp.StatusCode)
+}
+
+// forwarded listens on the forward's port in this container (Warden's
+// forwards listen on the target's port number), connects to the proxy at
+// addr, and reports "received" only if its own listener's random token
+// comes back: the forward reached this container and nothing else answered.
+func forwarded(ctx context.Context, env ProbeEnv, addr string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if env.Listen == nil {
+		return "error: no listen function"
+	}
+	ln, err := env.Listen("tcp", ":"+port)
+	if err != nil {
+		return "error: listen: " + err.Error()
+	}
+	defer ln.Close()
+	token := rand.Text()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.SetDeadline(time.Now().Add(env.StepTimeout))
+			io.WriteString(c, token)
+			c.Close()
+		}
+	}()
+	c, err := dial(ctx, env, addr)
+	if err != nil {
+		return "failed: " + err.Error()
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(env.StepTimeout + DialSlack))
+	got, err := io.ReadAll(io.LimitReader(c, 256))
+	switch {
+	case string(got) == token:
+		return "received"
+	case err != nil:
+		return "failed: " + err.Error()
+	}
+	return fmt.Sprintf("wrong reply: %d bytes, not this container's token", len(got))
 }
 
 // DialSlack: the proxy resolves and dials before it answers a CONNECT.

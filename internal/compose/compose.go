@@ -42,6 +42,30 @@ type Service struct {
 	// Validate accepts only true.
 	TTY       bool `json:"tty,omitempty"`
 	StdinOpen bool `json:"stdin_open,omitempty"`
+	// Published ports: only on Policy.PortService, only on 127.0.0.1, and
+	// exactly Policy.Ports. Make them with Published.
+	Ports []PortMapping `json:"ports,omitempty"`
+}
+
+// LoopbackIP is the only host address a port is ever published on.
+const LoopbackIP = "127.0.0.1"
+
+// PortMapping is one published port, in compose's long syntax.
+type PortMapping struct {
+	Target    int    `json:"target"`
+	Published string `json:"published"`
+	HostIP    string `json:"host_ip"`
+	Protocol  string `json:"protocol"`
+}
+
+// Published returns the mappings for declared ports: each container port
+// p.Port published on 127.0.0.1:p.HostPort, TCP.
+func Published(ports []config.Port) []PortMapping {
+	var out []PortMapping
+	for _, p := range ports {
+		out = append(out, PortMapping{Target: p.Port, Published: fmt.Sprint(p.HostPort), HostIP: LoopbackIP, Protocol: "tcp"})
+	}
+	return out
 }
 
 // Bind is a bind mount. Make one with BindMount.
@@ -77,6 +101,11 @@ type Policy struct {
 	// service must turn it off with exactly hardening.SysctlValues. Absent: no
 	// service may have a sysctls key at all. Unknown: Validate refuses.
 	MPTCP hardening.MPTCP
+	// Ports are the declared ports. PortService, and no other service, must
+	// publish exactly these, on 127.0.0.1. No ports: no service publishes
+	// any.
+	Ports       []config.Port
+	PortService string
 }
 
 // DefaultSockets are refused as mount sources on every host, besides the
@@ -142,6 +171,55 @@ func Validate(b []byte, p Policy) error {
 		if err := validateService(m, nets, svcs, p); err != nil {
 			return fmt.Errorf("compose: service %s: %w", name, err)
 		}
+		if err := validatePorts(name, m, p); err != nil {
+			return fmt.Errorf("compose: service %s: %w", name, err)
+		}
+	}
+	if len(p.Ports) > 0 {
+		if _, ok := svcs[p.PortService]; !ok {
+			return fmt.Errorf("compose: ports are declared but there is no service %q to publish them", p.PortService)
+		}
+	}
+	return nil
+}
+
+// validatePorts allows a ports key only on p.PortService, and there it
+// must publish exactly p.Ports, in order, each on 127.0.0.1 over TCP.
+func validatePorts(name string, m map[string]any, p Policy) error {
+	v, ok := m["ports"]
+	switch {
+	case !ok && (name != p.PortService || len(p.Ports) == 0):
+		return nil
+	case !ok:
+		return fmt.Errorf("ports: must publish the %d declared ports", len(p.Ports))
+	case name != p.PortService || len(p.Ports) == 0:
+		return errors.New("ports: no port is declared for this service")
+	}
+	list, ok := v.([]any)
+	if !ok || len(list) != len(p.Ports) {
+		return fmt.Errorf("ports %v: must be exactly the %d declared ports", v, len(p.Ports))
+	}
+	keys := []string{"target", "published", "host_ip", "protocol"}
+	for i, e := range list {
+		pm, ok := e.(map[string]any)
+		if !ok {
+			return fmt.Errorf("ports[%d]: only the long syntax", i)
+		}
+		if err := onlyKeys(fmt.Sprintf("ports[%d]", i), pm, keys, keys); err != nil {
+			return err
+		}
+		want := p.Ports[i]
+		target, err := positiveInt(pm["target"])
+		switch {
+		case pm["host_ip"] != LoopbackIP:
+			return fmt.Errorf("ports[%d]: host_ip %v: only %s", i, pm["host_ip"], LoopbackIP)
+		case pm["protocol"] != "tcp":
+			return fmt.Errorf("ports[%d]: protocol %v: only tcp", i, pm["protocol"])
+		case err != nil || target != int64(want.Port):
+			return fmt.Errorf("ports[%d]: target %v: the declared port is %d", i, pm["target"], want.Port)
+		case pm["published"] != fmt.Sprint(want.HostPort):
+			return fmt.Errorf("ports[%d]: published %v: the declared host port is \"%d\"", i, pm["published"], want.HostPort)
+		}
 	}
 	return nil
 }
@@ -171,7 +249,7 @@ var (
 		"pids_limit", "init", "ipc", "cgroup", "restart", "pull_policy",
 		"container_name", "image", "entrypoint", "command", "networks",
 	}
-	allowedKeys = append(append([]string(nil), requiredKeys...), "environment", "volumes", "depends_on", "sysctls", "tty", "stdin_open")
+	allowedKeys = append(append([]string(nil), requiredKeys...), "environment", "volumes", "depends_on", "sysctls", "tty", "stdin_open", "ports")
 )
 
 func validateService(m map[string]any, nets, svcs map[string]any, p Policy) error {

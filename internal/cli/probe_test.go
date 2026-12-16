@@ -17,7 +17,8 @@ import (
 )
 
 var probeArgs = []string{"probe", "--proxy", "warden-canary-proxy:3128", "--allow-host", "api.anthropic.com",
-	"--deny-host", "warden-canary.invalid", "--dns-host", "api.anthropic.com", "--route", "1.1.1.1:443", "--dir", "/canary"}
+	"--deny-host", "warden-canary.invalid", "--dns-host", "api.anthropic.com", "--route", "1.1.1.1:443",
+	"--forward", "warden-canary-proxy:8000", "--other", "warden-canary-proxy:8001", "--dir", "/canary"}
 
 func TestProbeRequiresRole(t *testing.T) {
 	for _, role := range []string{"", "proxy", "CANARY"} {
@@ -85,7 +86,7 @@ func TestProbeRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	if obs["no_host"] != "skipped" || obs["owner"] != "written" || !strings.HasPrefix(obs["proxy_allow"], "error:") {
+	if obs["no_host"] != "skipped" || obs["owner"] != "written" || !strings.HasPrefix(obs["proxy_allow"], "error:") || !strings.HasPrefix(obs["forward"], "error:") {
 		t.Errorf("observations %v", obs)
 	}
 }

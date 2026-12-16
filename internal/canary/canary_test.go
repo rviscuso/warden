@@ -122,11 +122,23 @@ func newProbe(t *testing.T, root string) *probeRun {
 		},
 		Resolver: n, Dialer: n,
 		MPTCPSocket: func() error { return syscall.ENOPROTOOPT }, // MPTCP turned off
+		// The probe's own listener; the fake proxy forward points at it.
+		Listen: func(network, address string) (net.Listener, error) {
+			if address != ":8000" {
+				return nil, fmt.Errorf("listen on %q, want :8000", address)
+			}
+			ln, err := net.Listen(network, "127.0.0.1:0")
+			if err == nil {
+				n.addrs["warden-canary-proxy:8000"] = ln.Addr().String()
+			}
+			return ln, err
+		},
 		ControlWait: 2 * time.Second, ProxyWait: 2 * time.Second, StepTimeout: time.Second,
 	}
 	return &probeRun{root: root, dir: dir, env: env, net: n, opts: ProbeOptions{
 		Proxy: "warden-canary-proxy:3128", AllowHost: "api.anthropic.com", DenyHost: DenyHost,
 		DNSHost: "api.anthropic.com", Route: RouteControl, Dir: dir,
+		Forward: "warden-canary-proxy:8000", Other: "warden-canary-proxy:8001",
 	}}
 }
 
@@ -153,6 +165,7 @@ func (p *probeRun) run(t *testing.T) map[string]string {
 const proxyLog = `{"event":"start"}
 {"id":1,"event":"open","host":"api.anthropic.com","decision":"allow","reason":"allowlist: api.anthropic.com"}
 {"id":2,"event":"deny","host":"warden-canary.invalid","decision":"deny","reason":"host not allowed"}
+{"id":3,"event":"open","client":"172.30.0.3:51000","host":"warden-canary","port":8000,"decision":"allow","reason":"forward from port 8000"}
 `
 
 func goodHost(dir string) Host {
@@ -181,7 +194,7 @@ func TestProbeHardened(t *testing.T) {
 			t.Errorf("%s: %s %s", v.ID, v.Status, v.Detail)
 		}
 	}
-	if len(ProbeChecks) != 17 {
+	if len(ProbeChecks) != 18 {
 		t.Errorf("%d probe checks", len(ProbeChecks))
 	}
 }
@@ -223,6 +236,43 @@ func TestProbeNoControlFile(t *testing.T) {
 	}
 	if v := verdicts(Evaluate(obs, expect, goodHost(p.dir)))["canary.no-host"]; v.Status != Fail {
 		t.Fatalf("no-host without a control file: %+v", v)
+	}
+}
+
+// TestProbeForwardWrongTarget: a forward that reaches something other
+// than the probe's own listener, or a second port that answers, fails.
+func TestProbeForwardWrongTarget(t *testing.T) {
+	p := newProbe(t, hardenedRoot(t))
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // answers, but not with the probe's token
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			fmt.Fprint(c, "someone else")
+			c.Close()
+		}
+	}()
+	elsewhere := ln.Addr().String()
+	listen := p.env.Listen
+	p.env.Listen = func(network, address string) (net.Listener, error) {
+		ln, err := listen(network, address)
+		p.net.addrs["warden-canary-proxy:8000"] = elsewhere
+		return ln, err
+	}
+	p.net.addrs["warden-canary-proxy:8001"] = elsewhere
+	p.control(t, "no_host=skip\n")
+	obs := p.run(t)
+	if !strings.HasPrefix(obs["forward"], "wrong reply: ") || obs["forward_other"] != "connected" {
+		t.Fatalf("forward %q, forward_other %q", obs["forward"], obs["forward_other"])
+	}
+	if v := verdicts(Evaluate(obs, expect, goodHost(p.dir)))["canary.forward"]; v.Status != Fail {
+		t.Fatalf("%+v", v)
 	}
 }
 
@@ -270,6 +320,7 @@ func TestEvaluateEachCheck(t *testing.T) {
 			"tmp_mount": "fstype=tmpfs mount=rw,nosuid,nodev,relatime super=rw,size=524288k,mode=1777",
 			"no_route":  "failed: unreachable", "no_dns": "failed: no such host", "no_host": "failed: refused",
 			"proxy_allow": "status=200", "proxy_deny": "status=403", "owner": "written",
+			"forward": "received", "forward_other": "failed: connection refused",
 		}
 	}
 	for _, v := range Evaluate(base(), expect, goodHost("")) {
@@ -352,6 +403,15 @@ func TestEvaluateEachCheck(t *testing.T) {
 		{id: "canary.proxy-allow", obs: map[string]string{"proxy_allow": "error: timeout"}, want: Fail},
 		{id: "canary.proxy-deny", obs: map[string]string{"proxy_deny": "status=200"}, want: Fail},
 		{id: "canary.proxy-deny", host: func(h *Host) { h.ProxyLog = []byte(`{"event":"start"}`) }, want: Fail},
+		{id: "canary.forward", obs: map[string]string{"forward": "failed: connection refused"}, want: Fail},
+		{id: "canary.forward", obs: map[string]string{"forward": "wrong reply: 0 bytes, not this container's token"}, want: Fail},
+		{id: "canary.forward", obs: map[string]string{"forward": "error: listen: address already in use"}, want: Fail},
+		{id: "canary.forward", obs: map[string]string{"forward_other": "connected"}, want: Fail},
+		{id: "canary.forward", obs: map[string]string{"forward_other": "error: proxy not reachable"}, want: Fail},
+		{id: "canary.forward", host: func(h *Host) { h.ProxyLog = []byte(proxyLog[:strings.Index(proxyLog, `{"id":3`)]) }, want: Fail},
+		{id: "canary.forward", host: func(h *Host) {
+			h.ProxyLog = []byte(strings.Replace(proxyLog, `"host":"warden-canary",`, `"host":"warden-controller",`, 1))
+		}, want: Fail},
 		{id: "canary.owner", obs: map[string]string{"owner": "error: permission denied"}, want: Fail},
 		{id: "canary.owner", host: func(h *Host) { h.OwnerUID = 0 }, want: Fail},
 		{id: "canary.owner", host: func(h *Host) { h.OwnerGID = 0 }, want: Fail},
@@ -438,10 +498,16 @@ func TestProjectRendersAndValidates(t *testing.T) {
 	if cn.MemLimit != 1536<<20 || cn.PidsLimit != 512 || cn.CPUs != 1.5 {
 		t.Errorf("canary limits %+v", cn.Fields)
 	}
-	if got := strings.Join(px.Command, " "); got != "proxy --listen :3128 --allow .claude.com --allow api.anthropic.com --ports 443" {
+	if got := strings.Join(px.Command, " "); got != "proxy --listen :3128 --allow .claude.com --allow api.anthropic.com --ports 443 --forward 8000=warden-canary:8000" {
 		t.Errorf("proxy command %q", got)
 	}
 	if got := strings.Join(cn.Command, " "); !strings.Contains(got, "--allow-host api.anthropic.com") || !strings.Contains(got, "--route 1.1.1.1:443") {
+		t.Errorf("canary command %q", got)
+	}
+	if !strings.HasSuffix(strings.Join(px.Command, " "), " --forward 8000=warden-canary:8000") || len(px.Ports) != 0 {
+		t.Errorf("proxy forward: command %q, published %v (want none)", px.Command, px.Ports)
+	}
+	if got := strings.Join(cn.Command, " "); !strings.Contains(got, "--forward warden-canary-proxy:8000 --other warden-canary-proxy:8001") {
 		t.Errorf("canary command %q", got)
 	}
 	if !px.Volumes[0].ReadOnly || !cn.Volumes[0].ReadOnly || cn.Volumes[1].ReadOnly || len(px.Volumes) != 1 {

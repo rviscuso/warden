@@ -137,6 +137,7 @@ func (c *Canary) ProbeOutput(over map[string]string) string {
 		"tmp_mount": "fstype=tmpfs mount=rw,nosuid,nodev,relatime super=rw,size=524288k,mode=1777",
 		"no_route":  "failed: network is unreachable", "no_dns": "failed: no such host",
 		"no_host": "failed: connection refused", "proxy_allow": "status=200", "proxy_deny": "status=403", "owner": "written",
+		"forward": "received", "forward_other": "failed: dial tcp: connection refused",
 	}
 	for k, v := range over {
 		obs[k] = v
@@ -152,6 +153,8 @@ func (c *Canary) ProbeOutput(over map[string]string) string {
 const ProxyLog = `{"event":"start","listen":"[::]:3128"}
 {"id":1,"event":"open","host":"api.anthropic.com","port":443,"decision":"allow","reason":"allowlist: api.anthropic.com"}
 {"id":2,"event":"deny","host":"warden-canary.invalid","port":443,"decision":"deny","reason":"host not allowed"}
+{"id":3,"event":"open","client":"192.0.2.3:51000","host":"warden-canary","port":8000,"decision":"allow","reason":"forward from port 8000"}
+{"id":3,"event":"close","client":"192.0.2.3:51000","host":"warden-canary","port":8000,"decision":"allow","reason":"forward from port 8000: closed"}
 {"id":1,"event":"close","host":"api.anthropic.com","port":443,"decision":"allow","reason":"closed"}
 `
 

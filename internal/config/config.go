@@ -35,7 +35,7 @@ const (
 
 // Config is the whole of config.json. There is deliberately no field for a
 // UID, privileged mode, capabilities, namespaces, devices, extra mounts,
-// ports or the Docker socket as a mount.
+// a port's host address or the Docker socket as a mount.
 type Config struct {
 	Version    int        `json:"version"`
 	Docker     Docker     `json:"docker"`
@@ -59,7 +59,25 @@ type Controller struct {
 	Workspace         string    `json:"workspace"`
 	RemoteControlName string    `json:"remote_control_name"`
 	Resources         Resources `json:"resources"`
+	Ports             []Port    `json:"ports,omitempty"`
 }
+
+// Port is one declared controller port (docs/phase-1b.md, "Declared
+// ports"): the agent's server listens on Port inside the controller, and
+// the host reaches it on 127.0.0.1:HostPort, never another address.
+type Port struct {
+	Port     int `json:"port"`
+	HostPort int `json:"host_port,omitempty"` // default: Port
+}
+
+// Port rules.
+const (
+	MaxPorts = 8
+	// ProxyPort is the egress proxy's port: the proxy container listens on
+	// each declared port to forward it, so a declared port can't be this.
+	ProxyPort   = 3128
+	MinHostPort = 1024 // Warden never asks for a privileged host port
+)
 
 // Resources are the container's limits.
 type Resources struct {
@@ -97,6 +115,11 @@ func Parse(data []byte) (*Config, error) {
 	}
 	if c.Docker.Socket == "" {
 		c.Docker.Socket = DefaultSocket
+	}
+	for i := range c.Controller.Ports {
+		if c.Controller.Ports[i].HostPort == 0 {
+			c.Controller.Ports[i].HostPort = c.Controller.Ports[i].Port
+		}
 	}
 	if err := c.Validate(); err != nil {
 		return nil, err
@@ -151,6 +174,30 @@ func (c *Config) Validate() error {
 	}
 	if r.PIDs < MinPIDs || r.PIDs > MaxPIDs {
 		add("controller.resources.pids", fmt.Errorf("must be between %d and %d, got %d", MinPIDs, MaxPIDs, r.PIDs))
+	}
+
+	if len(c.Controller.Ports) > MaxPorts {
+		add("controller.ports", fmt.Errorf("at most %d ports, got %d", MaxPorts, len(c.Controller.Ports)))
+	}
+	ports, hostPorts := map[int]bool{}, map[int]bool{}
+	for i, p := range c.Controller.Ports {
+		field := fmt.Sprintf("controller.ports[%d]", i)
+		switch {
+		case p.Port < 1 || p.Port > 65535:
+			add(field+".port", fmt.Errorf("must be between 1 and 65535, got %d", p.Port))
+		case p.Port == ProxyPort:
+			add(field+".port", fmt.Errorf("%d is the egress proxy's port", ProxyPort))
+		case ports[p.Port]:
+			add(field+".port", fmt.Errorf("%d is declared twice", p.Port))
+		}
+		ports[p.Port] = true
+		switch {
+		case p.HostPort < MinHostPort || p.HostPort > 65535:
+			add(field+".host_port", fmt.Errorf("must be between %d and 65535 (it defaults to port), got %d", MinHostPort, p.HostPort))
+		case hostPorts[p.HostPort]:
+			add(field+".host_port", fmt.Errorf("%d is declared twice", p.HostPort))
+		}
+		hostPorts[p.HostPort] = true
 	}
 	return errors.Join(errs...)
 }

@@ -18,7 +18,7 @@ Written in Go with no third-party dependencies.
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | `init` / `check` (prerequisites + canary isolation checks), egress proxy with domain allowlist, controller `up` / `down` / `status` / `logs` | In progress |
-| 1b | Runtimes in the controller image (Python, Node.js, pnpm, Go, Rust), declared ports on `127.0.0.1`, egress learning mode | Spec in review |
+| 1b | Runtimes in the controller image (Python, Node.js, pnpm, Go, Rust), declared ports on `127.0.0.1`, egress learning mode | In progress |
 | 2 | Direct push with a machine-account token | Not started |
 | 3 | Services: MCP servers and apps, declared ports, per-service egress | Not started |
 | 4 | Approved actions that need secrets, extra egress or another image | Not started |
@@ -58,7 +58,7 @@ as root.
 ./warden init              # asks a few questions, writes the config, runs every check, pins the daemon
 ./warden check             # runs the checks again; changes nothing
 ./warden up                # shows what it will start and asks y/N
-./warden status            # shows the containers
+./warden status            # shows the containers and the port URLs
 ./warden logs controller   # or proxy; -n N for the last N lines
 ./warden attach            # your terminal on Claude Code; detach with Ctrl-P then Ctrl-Q
 ./warden down
@@ -85,6 +85,68 @@ yet, because Claude Code is waiting for you to log in:
 The login is kept in Warden's agent home, so later runs of `up` skip this. If your terminal
 still misbehaves after you detach (for example, if you used `docker attach` instead of
 `warden attach`), run `reset`.
+
+## Ports
+
+To open a page the agent serves, such as a dev server, declare its port in
+`~/.config/warden/config.json`:
+
+```json
+"controller": {
+  "ports": [ { "port": 3000 }, { "port": 5173, "host_port": 8080 } ]
+}
+```
+
+- `port` is where the agent's server listens inside the container; `host_port` (default: the
+  same) is where you open it. At most 8 ports.
+- Every port is bound to `127.0.0.1` only, never to your network. There is no setting for it.
+- The agent's server must listen on all interfaces inside the container, not only on
+  `localhost`: `next dev` does by default; Vite needs `--host`.
+- `up` shows the change in its diff and asks `y/N`, as for any other change. Then `up` and
+  `status` print each port as `http://warden.localhost:<host_port>`. Warden never opens it.
+
+**Why `warden.localhost`.** Chrome and Firefox send every `*.localhost` name to your own machine
+with no DNS entry, and the browser treats it as a separate site from `localhost`, so the page
+can't read the cookies of other apps you run on `localhost`. Safari may not resolve it; add this
+line to `/etc/hosts`:
+
+```
+127.0.0.1 warden.localhost
+```
+
+Most dev servers accept `*.localhost` (Vite does). If yours answers "invalid host" or "blocked
+host", add `warden.localhost` to its allowed-hosts setting.
+
+**From another machine,** forward the port over SSH and open the same URL there:
+
+```
+ssh -L 3000:127.0.0.1:3000 <server>
+```
+
+### Opening the agent's page is not sandboxed
+
+The page is code the agent wrote, and your browser runs it with your browser's network access,
+not the sandbox's:
+
+1. **It can send data anywhere.** The page can send anything it was given, such as files from
+   the workspace, to any website. That traffic leaves from your browser; Warden's proxy never
+   sees it.
+2. **It shares `localhost`.** Cookies are scoped by host name, not port: a page on
+   `http://localhost:<port>` can read and set the cookies of every other app on `localhost`, and
+   can send requests to other local ports. `warden.localhost` avoids the cookie part.
+3. **It can reach your networks.** The page can send requests to anything your browser can
+   reach: devices on your LAN or on a VPN such as a tailnet. The browser hides most responses,
+   but the requests arrive.
+
+So:
+
+- **Open these pages in a separate browser profile.** It is the only advice that covers all
+  three.
+- Don't run sensitive services on `localhost` on the machine you view them from.
+- For remote access, use `ssh -L` (only you get the port). `tailscale serve` shares it with your
+  whole tailnet, and `tailscale funnel` makes it public: never use funnel for these pages.
+
+Warden can't fix points 1 and 3 from the host side, and doesn't claim to.
 
 ## Unit tests
 
@@ -128,7 +190,7 @@ Optional settings:
 
 | Variable | Effect |
 |---|---|
-| `CONTROLLER_IMAGE=sha256:<id>` | Also run the tests that need a controller image. It must already be local. Without it, those tests report `SKIP`. |
+| `CONTROLLER_IMAGE=sha256:<id>` | Also run the tests that need a controller image. It must already be local. They include `up` with a declared port on a free host port. Without it, those tests report `SKIP`. |
 | `WARDEN_E2E_BUILD=1` | Also test the guided init's reference build. It takes minutes and needs network. |
 | `WARDEN_E2E_RUNTIMES=all` | Also build the controller image with runtimes (`all`, or a list such as `python`) and run each tool under the hardening with no network. It takes minutes and needs network. |
 | `WARDEN_E2E_SOCKET=<path>` | Use a Docker socket other than `/var/run/docker.sock`. |

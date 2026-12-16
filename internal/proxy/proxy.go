@@ -48,6 +48,7 @@ type Config struct {
 	Resolver Resolver
 	Dialer   Dialer
 	Log      io.Writer // JSON lines: start, open, close, deny
+	Forwards []Forward // declared ports, served with ServeForward; for the start line
 	ErrorLog io.Writer // net/http's own errors
 	Now      func() time.Time
 }
@@ -57,6 +58,7 @@ type Proxy struct {
 	allow    *Allowlist
 	ports    []int
 	portSet  map[int]bool
+	forwards []string
 	resolver Resolver
 	dialer   Dialer
 	log      *logger
@@ -103,8 +105,13 @@ func New(cfg Config) (*Proxy, error) {
 	if errorLog == nil {
 		errorLog = io.Discard
 	}
+	var forwards []string
+	for _, f := range cfg.Forwards {
+		forwards = append(forwards, f.String())
+	}
 	stop, cancel := context.WithCancel(context.Background())
 	return &Proxy{
+		forwards:       forwards,
 		allow:          allow,
 		ports:          append([]int(nil), cfg.Ports...),
 		portSet:        portSet,
@@ -139,11 +146,12 @@ func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
 		ErrorLog:       log.New(p.errorLog, "warden proxy: ", 0),
 	}
 	if err := p.log.write(startLine{
-		Time:   p.timestamp(),
-		Event:  "start",
-		Listen: ln.Addr().String(),
-		Allow:  p.allow.Entries(),
-		Ports:  p.ports,
+		Time:     p.timestamp(),
+		Event:    "start",
+		Listen:   ln.Addr().String(),
+		Allow:    p.allow.Entries(),
+		Ports:    p.ports,
+		Forwards: p.forwards,
 	}); err != nil {
 		ln.Close()
 		return fmt.Errorf("writing the start log line: %w", err)
@@ -503,11 +511,12 @@ type event struct {
 }
 
 type startLine struct {
-	Time   string   `json:"time"`
-	Event  string   `json:"event"`
-	Listen string   `json:"listen"`
-	Allow  []string `json:"allow"`
-	Ports  []int    `json:"ports"`
+	Time     string   `json:"time"`
+	Event    string   `json:"event"`
+	Listen   string   `json:"listen"`
+	Allow    []string `json:"allow"`
+	Ports    []int    `json:"ports"`
+	Forwards []string `json:"forwards,omitempty"`
 }
 
 func (p *Proxy) emit(ev *event, start time.Time) error {
