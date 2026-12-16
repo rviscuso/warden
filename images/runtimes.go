@@ -22,8 +22,16 @@ type Runtime struct {
 	fragment []byte
 }
 
-//go:embed runtimes/python.Dockerfile
-var pythonFragment []byte
+var (
+	//go:embed runtimes/python.Dockerfile
+	pythonFragment []byte
+	//go:embed runtimes/node.Dockerfile
+	nodeFragment []byte
+	//go:embed runtimes/go.Dockerfile
+	goFragment []byte
+	//go:embed runtimes/rust.Dockerfile
+	rustFragment []byte
+)
 
 // Catalog is every runtime, in the fixed order they are asked about and
 // appended in.
@@ -32,6 +40,21 @@ var Catalog = []Runtime{
 		Name: "python", Title: "Python", Versions: "uv 0.13.15, Python 3.15.3",
 		Registry: "the Python package index", Hosts: []string{"pypi.org", "files.pythonhosted.org"},
 		fragment: pythonFragment,
+	},
+	{
+		Name: "node", Title: "Node.js", Versions: "26.15.0",
+		Registry: "the npm registry", Hosts: []string{"registry.npmjs.org"},
+		fragment: nodeFragment,
+	},
+	{
+		Name: "go", Title: "Go", Versions: "1.27.5",
+		Registry: "the Go module proxy and checksum database", Hosts: []string{"proxy.golang.org", "sum.golang.org"},
+		fragment: goFragment,
+	},
+	{
+		Name: "rust", Title: "Rust", Versions: "rustup 1.29.3, Rust 1.100.1",
+		Registry: "the crates.io registry", Hosts: []string{"index.crates.io", "static.crates.io"},
+		fragment: rustFragment,
 	},
 }
 
