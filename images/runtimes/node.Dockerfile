@@ -24,7 +24,10 @@ RUN mkdir -p /opt/node \
  && ln -s /opt/node/bin/node /opt/node/bin/npm /opt/node/bin/npx /usr/local/bin/ \
  && chmod -R a+rX,go-w /opt/node
 # Global installs go to the agent home, since /opt is read-only to the
-# agent. No update checks, and no Next.js telemetry.
+# agent; their commands come last on PATH, so `npm install -g pnpm` works
+# but can't shadow the image's own tools. No update checks, and no Next.js
+# telemetry.
 ENV NPM_CONFIG_PREFIX=/home/agent/.npm-global \
+    PATH=${PATH}:/home/agent/.npm-global/bin \
     NPM_CONFIG_UPDATE_NOTIFIER=false \
     NEXT_TELEMETRY_DISABLED=1

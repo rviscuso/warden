@@ -246,7 +246,7 @@ Ordinary builds and tests run inside the agent's own sandbox and don't need this
 | Phase | Scope |
 |---|---|
 | 1 | `init` / `check` (prerequisites + canary), egress proxy with domain allowlist and connection log, `up` / `down` / `status` / `logs` for the controller, guided `init`, and Claude sign-in on `up`. See `docs/phase-1.md` |
-| 1b | Runtimes (Python through uv, Node.js with pnpm, Go, Rust) added on top of the reference image in the same build, chosen in the guided `init`; declared controller ports on `127.0.0.1`; egress learning (`up --learn`, `warden allow`). See `docs/phase-1b.md` |
+| 1b | Runtimes (Python through uv, Node.js, Go, Rust) added on top of the reference image in the same build, chosen in the guided `init`; declared controller ports on `127.0.0.1`; egress learning (`up --learn`, `warden allow`). See `docs/phase-1b.md` |
 | 2a | Direct push, core: a `git` section in config; the machine-account token mounted read-only as one fixed file, never an environment variable; a git credential helper and a `gh` wrapper that read it; `github.com` and `api.github.com` on the allowlist; `curl` and `gh` (pinned, checksum-verified) in the reference image; the remote and upstream set up by running git in a throwaway sandboxed container, never on the host |
 | 2b | Direct push, checks: `init` / `check` warn when the token file isn't the user's, isn't mode 0600 or sits in the workspace, when the token has `workflow` scope or more than repository access, and when the default branch doesn't require a pull request and an approval |
 | 3 | Services: MCP servers and app containers on the sandbox network, their ports, per-service egress |

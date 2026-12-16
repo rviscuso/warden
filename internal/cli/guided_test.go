@@ -639,7 +639,7 @@ func TestGuidedRegistriesOnlyOnYes(t *testing.T) {
 	}
 }
 
-// A registry shared by two runtimes (Node.js and pnpm share npm's) is asked
+// A registry shared by two runtimes (the fake catalog's A and B) is asked
 // about once, even when the answer is n.
 func TestRegistryAskedOncePerHosts(t *testing.T) {
 	saved := images.Catalog

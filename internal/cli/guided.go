@@ -621,7 +621,7 @@ func firstNonEmpty(a, b string) string {
 }
 
 // runtimes asks y/N for each runtime in catalog order, skipping one whose
-// requirement wasn't chosen (pnpm without Node.js). Never nil: none chosen
+// requirement wasn't chosen (none does today). Never nil: none chosen
 // is recorded as [].
 func (g *guide) runtimes() ([]string, error) {
 	chosen := []string{}
@@ -641,7 +641,7 @@ func (g *guide) runtimes() ([]string, error) {
 }
 
 // registries offers each chosen runtime's package registry, once per set
-// of hosts (Node.js and pnpm share npm's), and returns allow with the
+// of hosts (two runtimes may share one), and returns allow with the
 // accepted hosts added. Without them the agent can run code but not
 // install packages.
 func (g *guide) registries(runtimes []string, allow []string) ([]string, error) {

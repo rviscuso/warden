@@ -53,6 +53,7 @@ var probes = map[string][]probe{
 		{args: []string{"npx", "--version"}},
 		{args: []string{"npm", "config", "get", "prefix"}, want: "/home/agent/.npm-global"},
 		{args: []string{"npm", "config", "get", "update-notifier"}, want: "false"},
+		{args: []string{"node", "-p", "process.env.PATH"}, want: ":/home/agent/.npm-global/bin"},
 	},
 	"go": {
 		{args: []string{"go", "version"}, want: "go version go1.27.5 linux/"},
