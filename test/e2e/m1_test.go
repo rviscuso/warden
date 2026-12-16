@@ -113,7 +113,7 @@ func TestMountValidationOnRealPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := mounts.Policy{UID: os.Getuid(), Home: home, WardenDirs: []string{dirs.Config, dirs.State, dirs.Share}, Socket: socket}
+	p := mounts.Policy{UID: os.Getuid(), Home: home, WardenDirs: []string{dirs.Config, dirs.State, dirs.Share}, Socket: socket, Binary: mustEnv(t, "WARDEN_E2E_BIN")}
 
 	// Each must be refused; the rule that fires first is logged (several can apply).
 	refused := []string{

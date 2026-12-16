@@ -19,6 +19,7 @@ import (
 //	R/sys/{etc,usr,usr/bin}       system dirs; R/sys/bin -> usr/bin
 //	R/sys/run/docker.sock         the socket, configured as R/sys/var/run/docker.sock
 //	R/sys/var/run -> ../run
+//	R/opt/warden-dist/warden      the running warden binary
 type fixture struct {
 	t      *testing.T
 	root   string
@@ -40,12 +41,14 @@ func newFixture(t *testing.T) *fixture {
 		"home/u/.local/share/warden/agents/controller",
 		"sys/etc", "sys/usr/bin", "sys/var", "sys/run",
 		"srv/repo",
+		"opt/warden-dist",
 	} {
 		f.mkdir(d)
 	}
 	f.symlink("usr/bin", "sys/bin")
 	f.symlink("../run", "sys/var/run")
 	f.write("sys/run/docker.sock")
+	f.write("opt/warden-dist/warden")
 	f.policy = Policy{
 		UID:  os.Getuid(),
 		Home: f.home,
@@ -55,6 +58,7 @@ func newFixture(t *testing.T) *fixture {
 			f.path("home/u/.local/share/warden"),
 		},
 		Socket:     f.path("sys/var/run/docker.sock"),
+		Binary:     f.path("opt/warden-dist/warden"),
 		SystemDirs: []string{f.path("sys/etc"), f.path("sys/usr"), f.path("sys/bin"), f.path("sys/var"), f.path("sys/missing")},
 	}
 	return f
@@ -377,6 +381,8 @@ func TestInvalidPolicyFailsClosed(t *testing.T) {
 		"relative warden":    func(p *Policy) { p.WardenDirs = []string{"state"} },
 		"empty socket":       func(p *Policy) { p.Socket = "" },
 		"relative socket":    func(p *Policy) { p.Socket = "docker.sock" },
+		"empty binary":       func(p *Policy) { p.Binary = "" },
+		"relative binary":    func(p *Policy) { p.Binary = "warden" },
 		"relative system":    func(p *Policy) { p.SystemDirs = []string{"etc"} },
 		"empty system entry": func(p *Policy) { p.SystemDirs = []string{""} },
 	} {
@@ -517,5 +523,35 @@ func TestOverlap(t *testing.T) {
 	f.symlink("l1", "loop2/l2")
 	if _, _, _, err := Overlap(f.path("loop2/l1/x"), ws); err == nil {
 		t.Error("loop accepted")
+	}
+}
+
+// A workspace may not contain the running warden binary: the agent could
+// replace the program the user runs on the host. Beside it or inside its
+// folder is fine.
+func TestWardenBinary(t *testing.T) {
+	f := newFixture(t)
+	f.mkdir("opt/warden-dist/project")
+	f.mkdir("opt/other")
+	e := f.refused(f.path("opt/warden-dist"), RuleWardenBinary)
+	if e.Forbidden != f.path("opt/warden-dist/warden") || e.Msg != "contains the running warden binary "+f.path("opt/warden-dist/warden") {
+		t.Fatalf("forbidden %q, msg %q", e.Forbidden, e.Msg)
+	}
+	f.refused(f.path("opt"), RuleWardenBinary)
+	f.ok(f.path("opt/warden-dist/project"), f.path("opt/warden-dist/project"))
+	f.ok(f.path("opt/other"), f.path("opt/other"))
+
+	// Through a symlink to the folder, and with the binary given by a
+	// symlinked path.
+	f.symlink(f.path("opt/warden-dist"), "srv/dist-link")
+	f.refused(f.path("srv/dist-link"), RuleWardenBinary)
+	f.symlink(f.path("opt/warden-dist"), "srv/bin-link")
+	f.policy.Binary = f.path("srv/bin-link/warden")
+	f.refused(f.path("opt/warden-dist"), RuleWardenBinary)
+
+	// A new workspace inside the folder that holds the binary is fine; one
+	// that would contain it can't be created (it would already exist).
+	if _, err := ValidateNewWorkspace(f.path("opt/warden-dist/new"), f.policy); err != nil {
+		t.Fatalf("new workspace beside the binary: %v", err)
 	}
 }

@@ -191,14 +191,24 @@ func (r *run) configValid() {
 	}
 }
 
-func (r *run) policy() mounts.Policy {
+// policy is the mount policy. Without the running warden binary's path it
+// fails: a workspace that may hold it must not pass.
+func (r *run) policy() (mounts.Policy, error) {
+	if r.env.Canary.Executable == nil {
+		return mounts.Policy{}, errors.New("cannot find the running warden binary")
+	}
+	exe, err := r.env.Canary.Executable()
+	if err != nil {
+		return mounts.Policy{}, fmt.Errorf("cannot find the running warden binary: %w", err)
+	}
 	return mounts.Policy{
 		UID:        r.env.UID,
 		Home:       r.env.Home,
 		WardenDirs: r.wardenDirs(),
 		Socket:     r.rep.Config.Docker.Socket,
+		Binary:     exe,
 		SystemDirs: r.env.SystemDirs,
-	}
+	}, nil
 }
 
 func (r *run) wardenDirs() []string {
@@ -210,7 +220,12 @@ func (r *run) workspaceValid() {
 	if !r.need(id, title, "config.valid") {
 		return
 	}
-	ws, err := mounts.ValidateWorkspace(r.rep.Config.Controller.Workspace, r.policy())
+	policy, err := r.policy()
+	if err != nil {
+		r.fail(id, title, oneLine(err), "run the warden binary directly, from a path that exists")
+		return
+	}
+	ws, err := mounts.ValidateWorkspace(r.rep.Config.Controller.Workspace, policy)
 	if err != nil {
 		var me *mounts.Error
 		rule := ""

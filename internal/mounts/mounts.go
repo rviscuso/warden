@@ -37,6 +37,11 @@ type Policy struct {
 	Home       string   // the user's home directory, absolute
 	WardenDirs []string // Warden's config, state and share directories, absolute
 	Socket     string   // the Docker socket path, absolute
+	// Binary is the running warden binary, absolute. A workspace may not
+	// contain it: the agent must not be able to replace the program the
+	// user runs on the host. A workspace beside it or inside its folder is
+	// fine; the agent can't reach a parent folder.
+	Binary string
 	// SystemDirs overrides DefaultSystemDirs (tests point it at fixtures).
 	// Empty means DefaultSystemDirs: an empty list never disables the rule.
 	SystemDirs []string
@@ -56,6 +61,7 @@ const (
 	RuleDotfile      Rule = "dotfile"       // is, is inside or contains a listed dotfile path
 	RuleSystemDir    Rule = "system-dir"    // is, is inside or contains a system directory
 	RuleDockerSocket Rule = "docker-socket" // is, is inside or contains the Docker socket
+	RuleWardenBinary Rule = "warden-binary" // contains the running warden binary
 	RuleNotOwner     Rule = "not-owner"     // not owned by the invoking user
 )
 
@@ -157,6 +163,7 @@ func checkRules(w string, p Policy) *Error {
 		{RuleDotfile, "sensitive home-directory path", dotfiles},
 		{RuleSystemDir, "system directory", system},
 		{RuleDockerSocket, "Docker socket", []string{p.Socket}},
+		{RuleWardenBinary, "running warden binary", []string{p.Binary}},
 	}
 	for _, g := range groups {
 		for _, f := range g.paths {
@@ -193,6 +200,9 @@ func (p Policy) check() error {
 	}
 	if p.Socket == "" || !filepath.IsAbs(p.Socket) {
 		return fmt.Errorf("policy: socket %q is not an absolute path", p.Socket)
+	}
+	if p.Binary == "" || !filepath.IsAbs(p.Binary) {
+		return fmt.Errorf("policy: the running warden binary %q is not an absolute path", p.Binary)
 	}
 	return nil
 }

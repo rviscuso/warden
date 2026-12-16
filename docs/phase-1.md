@@ -292,9 +292,10 @@ mounted is writable to it. Only what is mounted is reachable, so this validation
 - is, is inside, or contains Warden's config, state or agent-home directories;
 - is, is inside, or contains any of: `~/.ssh`, `~/.config`, `~/.local`, `~/.aws`, `~/.azure`, `~/.docker`, `~/.gnupg`, `~/.kube`, `~/.netrc`, `~/.bashrc`, `~/.profile`, `~/.zshrc`;
 - is, is inside, or contains a system directory (`/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/var`, `/boot`, `/proc`, `/sys`, `/dev`, `/run`, `/root`, `/tmp`, `/snap`) or the Docker socket.
+- contains the running `warden` binary (resolved), so the agent can't replace the program the user runs on the host. A workspace beside the binary or inside its folder is allowed: the agent can't reach a parent folder.
 
 Each forbidden path (Warden's directories, the home directory, the dotfile list, the system
-directories, the Docker socket) is compared in every one of these forms:
+directories, the Docker socket, the warden binary) is compared in every one of these forms:
 - as written (cleaned);
 - when it exists, as resolved by `filepath.EvalSymlinks` (so `~/.config -> /data/dotfiles/config`
   or `/var/run -> /run` can't be bypassed);
