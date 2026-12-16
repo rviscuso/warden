@@ -110,3 +110,43 @@ Optional settings:
 
 See [docs/phase-1.md](docs/phase-1.md#live-tests-teste2e-scriptse2esh) for exactly what the
 live tests check and change.
+
+## Contributing with a coding agent
+
+An agent working on this repository (see [CLAUDE.md](CLAUDE.md)) pushes only `agent/<topic>`
+branches and opens pull requests, and a person reviews and merges them. Give the agent its own
+GitHub account and a token that can do only that.
+
+1. Create a separate GitHub account for the agent. Invite it to the repository as a collaborator
+   with the **Write** role, not Maintain or Admin. Give it access to nothing else.
+2. Protect `main` so nothing reaches it without a pull request. In the repository, go to
+   Settings → Rules → Rulesets → New branch ruleset, target the default branch, and turn on
+   "Restrict deletions", "Block force pushes" and "Require a pull request before merging". Don't
+   add the agent account to the bypass list.
+3. Signed in as the agent account, go to Settings → Developer settings → Personal access tokens →
+   Tokens (classic) → Generate new token (classic):
+   - Expiration: 30 days or less.
+   - Scopes: only `public_repo`. Don't select `repo`, `workflow` or anything else. Without
+     `workflow`, GitHub rejects any push that changes `.github/workflows/`.
+
+   A fine-grained token would be narrower, but it can select only repositories owned by the
+   token's own account or its organizations, and this repository is owned by another account.
+4. Put the token in a file that the agent reads each time it needs it (CLAUDE.md expects
+   `/run/secrets/gh_token`). Never put it in an environment variable, git config or the
+   repository. To write it without it showing on screen or in your shell history, run this,
+   then paste the token and press Enter:
+   ```
+   umask 077
+   read -rs TOKEN && printf '%s' "$TOKEN" > /path/to/gh_token && unset TOKEN
+   ```
+   If the file is bind-mounted into a container, write it in place like this, or restart the
+   container afterwards. An editor that saves by replacing the file leaves the container with
+   the old token.
+5. From the agent's environment, check the token. This should print `200`:
+   ```
+   curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $(cat /run/secrets/gh_token)" https://api.github.com/repos/rviscuso/warden
+   ```
+
+When the token expires, repeat steps 3 to 5 and delete the old token.
+
+Warden itself needs no GitHub token in phase 1.
