@@ -117,7 +117,8 @@ Order:
    - The default is the recorded reference build (below) if it is still usable, otherwise `build`.
    - An entered ID must be a valid image reference, be local and pass the contract check.
    - `build`: requires `docker buildx version` to succeed, run with the build's own Docker config
-     (below); otherwise one line with the install hint and the prompt repeats. Then one line naming
+     (below); otherwise one line with the install hint and the prompt repeats. Then (phase 1b) a
+     `y/N` for each runtime and for each chosen runtime's package registry (`docs/phase-1b.md`). Then one line naming
      the Claude Code version, the base image digest and the Debian packages, all parsed from the
      embedded Dockerfile; the exact build command; and
      `Build it now? [y/N]`. Anything but `y` asks for the controller image again.

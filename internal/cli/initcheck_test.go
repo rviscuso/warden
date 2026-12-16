@@ -44,8 +44,11 @@ type host struct {
 	cwd     string
 	gits    []string   // git init calls (dirs)
 	envHook func(*env) // changes the env before the run
-	now     time.Time
-	cn      *checkstest.Canary
+	// wantDockerfile is what a scripted build expects in its context; nil
+	// means the reference Dockerfile alone.
+	wantDockerfile []byte
+	now            time.Time
+	cn             *checkstest.Canary
 }
 
 func newHost(t *testing.T) *host {

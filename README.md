@@ -130,6 +130,7 @@ Optional settings:
 |---|---|
 | `CONTROLLER_IMAGE=sha256:<id>` | Also run the tests that need a controller image. It must already be local. Without it, those tests report `SKIP`. |
 | `WARDEN_E2E_BUILD=1` | Also test the guided init's reference build. It takes minutes and needs network. |
+| `WARDEN_E2E_RUNTIMES=all` | Also build the controller image with runtimes (`all`, or a list such as `python`) and run each tool under the hardening with no network. It takes minutes and needs network. |
 | `WARDEN_E2E_SOCKET=<path>` | Use a Docker socket other than `/var/run/docker.sock`. |
 | `GO_IMAGE=golang@sha256:<digest>` | Use another Go image. It must be pinned by digest. |
 

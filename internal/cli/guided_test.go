@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -393,8 +396,12 @@ func (h *host) scriptBuild(id string) []string {
 		os.WriteFile(filepath.Join(dc, ".token_seed"), []byte("x"), 0o600)
 		os.Mkdir(filepath.Join(dc, "buildx"), 0o700)
 		got, _ := os.ReadFile(filepath.Join(dir, "context", "Dockerfile"))
-		if string(got) != string(images.ControllerDockerfile) {
-			h.t.Error("context isn't the embedded Dockerfile")
+		want := images.ControllerDockerfile
+		if h.wantDockerfile != nil {
+			want = h.wantDockerfile
+		}
+		if string(got) != string(want) {
+			h.t.Error("context isn't the Dockerfile for the chosen runtimes")
 		}
 		os.WriteFile(filepath.Join(dir, "iid"), []byte(id), 0o600)
 	}})
@@ -406,7 +413,7 @@ func TestGuidedBuildsAndReuses(t *testing.T) {
 	h := newHost(t)
 	built := "sha256:" + strings.Repeat("b1", 32)
 	args := h.scriptBuild(built)
-	h.guided(h.ws, "", "", "", "", "", "", "n", "", "y", "y")
+	h.guided(h.ws, "", "", "", "", "", "", "", "n", "", "", "y", "y")
 	r := h.run("init")
 	t.Log(r.stderr)
 	if r.code != 0 {
@@ -463,7 +470,7 @@ func TestGuidedNoBuildx(t *testing.T) {
 	h.fake.On([]string{"buildx", "version"}, dockertest.Response{ExitCode: 1, Stderr: "docker: 'buildx' is not a docker command."})
 	h.guided(h.ws, "", "", "", "", "", "build", ctrlID, "y")
 	r := h.run("init")
-	if r.code != 0 || !strings.Contains(r.stderr, refimage.BuildxHint) {
+	if r.code != 0 || !strings.Contains(r.stderr, refimage.BuildxHint) || strings.Contains(r.stderr, "Add Python") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
 }
@@ -525,7 +532,7 @@ func TestGuidedBuildStreamsAndFails(t *testing.T) {
 	h := newHost(t)
 	args := h.scriptBuild("unused")
 	h.fake.On(args, dockertest.Response{ExitCode: 1, Stdout: "#5 [base 2/2] RUN apt-get update\n", Stderr: "\x1b]0;pwned\x07E: Unable to fetch\n"})
-	h.guided(h.ws, "", "", "", "", "", "", "y", ctrlID, "y")
+	h.guided(h.ws, "", "", "", "", "", "", "", "y", ctrlID, "y")
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -554,4 +561,107 @@ func TestGuidedNeedsTheBinaryPath(t *testing.T) {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
 	h.noConfig()
+}
+
+func TestGuidedBuildsWithPython(t *testing.T) {
+	h := newHost(t)
+	built := "sha256:" + strings.Repeat("b2", 32)
+	df, err := images.Dockerfile([]string{"python"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.wantDockerfile = df
+	h.scriptBuild(built)
+	h.guided(h.ws, "", "", "", "", "", "build", "y", "y", "y", "y")
+	r := h.run("init")
+	if r.code != 0 {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	py, _ := images.Lookup("python")
+	for _, want := range []string{
+		"Add Python (" + py.Versions + ")? [y/N] ",
+		"Allow the Python package index (pypi.org, files.pythonhosted.org)? [y/N] ",
+		"Runtimes: Python (" + py.Versions + ").",
+		"✓ built " + built,
+	} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr lacks %q", want)
+		}
+	}
+	cfg := h.readConfig()
+	if cfg.Controller.Image != built || !slices.Contains(cfg.Egress.Allow, "pypi.org") || !slices.Contains(cfg.Egress.Allow, "files.pythonhosted.org") {
+		t.Fatalf("config %+v", cfg)
+	}
+	sum, _ := images.DockerfileSHA256For([]string{"python"})
+	rec, err := refimage.LoadRecord(h.stateDir())
+	if err != nil || rec.ImageID != built || rec.DockerfileSHA256 != sum || !slices.Equal(rec.Runtimes, []string{"python"}) {
+		t.Fatalf("record %+v %v", rec, err)
+	}
+
+	// The next guided init offers that build and its registry again.
+	os.Remove(filepath.Join(h.configDir(), "config.json"))
+	h.guided(h.ws, "", "", "", "", "", "", "n", "y")
+	r = h.run("init")
+	if r.code != 0 || !strings.Contains(r.stderr, "The last build (the default) has Python.") ||
+		!strings.Contains(r.stderr, "Allow the Python package index") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	if cfg := h.readConfig(); cfg.Controller.Image != built || slices.Contains(cfg.Egress.Allow, "pypi.org") {
+		t.Fatalf("config %+v", cfg)
+	}
+}
+
+// Registry hosts are added only on y, and only when the build happens.
+func TestGuidedRegistriesOnlyOnYes(t *testing.T) {
+	for name, answers := range map[string][]string{
+		"registry declined": {"build", "y", "n", "y", "y"},
+		"build declined":    {"build", "y", "y", "n", ctrlID, "y"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t)
+			df, _ := images.Dockerfile([]string{"python"})
+			h.wantDockerfile = df
+			h.scriptBuild("sha256:" + strings.Repeat("b3", 32))
+			h.guided(append([]string{h.ws, "", "", "", "", ""}, answers...)...)
+			r := h.run("init")
+			if r.code != 0 {
+				t.Fatalf("exit %d\n%s", r.code, r.stderr)
+			}
+			for _, host := range []string{"pypi.org", "files.pythonhosted.org"} {
+				if slices.Contains(h.readConfig().Egress.Allow, host) {
+					t.Fatalf("%s allowed", host)
+				}
+			}
+		})
+	}
+}
+
+// A registry shared by two runtimes (Node.js and pnpm share npm's) is asked
+// about once, even when the answer is n.
+func TestRegistryAskedOncePerHosts(t *testing.T) {
+	saved := images.Catalog
+	t.Cleanup(func() { images.Catalog = saved })
+	images.Catalog = []images.Runtime{
+		{Name: "a", Title: "A", Registry: "the A registry", Hosts: []string{"reg.example"}},
+		{Name: "b", Title: "B", Requires: "a", Registry: "the A registry", Hosts: []string{"reg.example"}},
+		{Name: "c", Title: "C", Registry: "the C registry", Hosts: []string{"c.example", "api.anthropic.com"}},
+	}
+	var out bytes.Buffer
+	g := &guide{e: &env{stderr: &out}, in: bufio.NewReader(strings.NewReader("n\ny\n"))}
+	allow, err := g.registries([]string{"a", "b", "c"}, []string{"api.anthropic.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(out.String(), "Allow the A registry"); n != 1 {
+		t.Fatalf("asked %d times about the shared registry:\n%s", n, out.String())
+	}
+	if !slices.Equal(allow, []string{"api.anthropic.com", "c.example"}) {
+		t.Fatalf("allow %v", allow)
+	}
+	// Every host already allowed: not asked.
+	out.Reset()
+	g.in = bufio.NewReader(strings.NewReader(""))
+	if _, err := g.registries([]string{"c"}, []string{"c.example", "api.anthropic.com"}); err != nil || out.Len() != 0 {
+		t.Fatalf("asked anyway: %v %q", err, out.String())
+	}
 }
