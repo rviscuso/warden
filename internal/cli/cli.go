@@ -219,6 +219,13 @@ func commands() []*command {
 			define:  defineAttach,
 		},
 		{
+			name:    "egress",
+			args:    "list | allow HOST... | remove HOST... | open | reset",
+			summary: "List or change the hosts the agent may reach (asks y/N)",
+			detail:  "list prints egress.allow and whether egress is open. allow adds entries (a leading dot such as .example.com also allows subdomains) and remove takes them out; the Anthropic hosts can't be removed. open lets the agent reach any public HTTPS host until warden egress reset, which also sets the list back to the Anthropic hosts alone. Each change shows the new config.json with a diff and is written on y; it takes effect at the next warden up. Changes need a terminal.",
+			define:  defineEgress,
+		},
+		{
 			name:    "proxy",
 			args:    "[flags]",
 			summary: "The egress proxy (internal)",

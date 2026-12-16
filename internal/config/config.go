@@ -48,6 +48,11 @@ type Docker struct {
 	Socket string `json:"socket"`
 }
 
+// AnthropicHosts are always on the allowlist: Claude Code can't work
+// without them. warden egress reset restores exactly these, and remove
+// refuses them.
+var AnthropicHosts = []string{"api.anthropic.com", "platform.claude.com"}
+
 // Egress is the proxy's allowlist.
 type Egress struct {
 	Allow []string `json:"allow"`

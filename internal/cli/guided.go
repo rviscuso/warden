@@ -29,7 +29,7 @@ const PullTimeout = 10 * time.Minute
 
 // Defaults offered by the guided init.
 var (
-	guidedAllow     = []string{"api.anthropic.com", "platform.claude.com"}
+	guidedAllow     = config.AnthropicHosts
 	guidedResources = config.Resources{MemoryMB: 1536, CPUs: 1.5, PIDs: 512}
 )
 

@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/rviscuso/warden/internal/checks"
@@ -100,4 +101,30 @@ func defineAttach(*flag.FlagSet) func(*env, []string) int {
 
 func runStatus(e *env, jsonOut bool) int {
 	return runController(e, "status", func(ce controller.Env) error { return controller.Status(ce, jsonOut) })
+}
+
+func defineEgress(*flag.FlagSet) func(*env, []string) int {
+	return func(e *env, pos []string) int {
+		if len(pos) == 0 {
+			return usageError(e, "egress", "missing subcommand: list, allow, remove, open or reset")
+		}
+		sub, hosts := pos[0], pos[1:]
+		switch sub {
+		case "list", "open", "reset":
+			if len(hosts) > 0 {
+				return usageError(e, "egress", "unexpected arguments: "+strings.Join(hosts, " "))
+			}
+		case "allow", "remove":
+			if len(hosts) == 0 {
+				return usageError(e, "egress", sub+" needs at least one host")
+			}
+		default:
+			return usageError(e, "egress", "unknown subcommand "+strconv.Quote(sub)+": list, allow, remove, open or reset")
+		}
+		if sub != "list" && !e.terminal() {
+			fmt.Fprintf(e.stderr, "warden egress %s: needs a terminal to confirm the change; nothing changed\n", sub)
+			return ExitFail
+		}
+		return runController(e, "egress "+sub, func(ce controller.Env) error { return controller.Egress(ce, sub, hosts) })
+	}
 }
