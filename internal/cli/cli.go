@@ -326,7 +326,8 @@ func printMainUsage(w io.Writer) {
 	var b strings.Builder
 	b.WriteString("Usage: warden <command> [flags]\n\n")
 	b.WriteString("Warden runs a coding agent in a hardened container that can change the\n")
-	b.WriteString("repository and nothing else, reaches only approved domains, and exposes no ports.\n\n")
+	b.WriteString("repository and nothing else, reaches only the domains you allow, and exposes only the ports\n")
+	b.WriteString("you declare, on 127.0.0.1.\n\n")
 	b.WriteString("Commands:\n")
 	for _, c := range commands() {
 		if c.hidden {
