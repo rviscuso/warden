@@ -21,7 +21,7 @@ proposal that a human approves before Warden applies it.
 ## 1. Goals
 
 - **Repo-only writes.** The agent's only host-backed write access is its workspace (plus its own session state).
-- **Allowlisted egress.** The sandbox reaches only approved domains, through a proxy that logs every connection. Everything else is denied. The one exception is a learning run the user starts explicitly with `up --learn` and ends with `down` (phase 1b), which still refuses non-public addresses.
+- **Allowlisted egress.** The sandbox reaches only approved domains, through a proxy that logs every connection. Everything else is denied. The one exception is open egress, which the user turns on explicitly with `warden egress open` and off with `warden egress reset` (phase 1b). It still refuses non-public addresses, and every `up` warns while it is on.
 - **No implicit exposure.** No ports, sockets or host paths unless Warden's spec declares them.
 - **One CLI** replaces hand-maintained compose files, firewall scripts and Docker flags.
 - **Safe by construction.** Unsafe container settings can't be expressed in Warden's specs.
@@ -208,7 +208,7 @@ runs skip the step until it expires; `warden login` repeats it on demand.
   - Hostnames on the allowlist only; a leading dot allows subdomains. IP literals are refused.
   - Resolves names itself and refuses private, loopback, link-local and other non-public addresses, so an allowed name can't be pointed at the host or a metadata service.
   - Logs every connection when it opens and when it closes, with bytes and duration.
-- **Allowlist** lives in Warden's config. Changing it is a change to the sandbox, so it goes through approval. `warden up --learn` (phase 1b) lifts only the allowlist check until `warden down` or an `up` without `--learn`, and records the hosts used; `warden allow` offers them for the allowlist one by one. It is never a saved setting.
+- **Allowlist** lives in Warden's config. Changing it is a change to the sandbox, so it goes through approval. `warden egress` (phase 1b) lists, adds and removes entries, and can open egress to any public HTTPS host (`egress.allow_all`) until `warden egress reset`; each change applies on the next `up`, whose diff shows it.
 - **Ports**: none by default. Phase 1b adds declared controller ports, bound to `127.0.0.1` only and forwarded by the proxy container, so the controller stays on the internal network. Their URLs use `warden.localhost`, and Warden reminds the user that a page opened in a browser runs outside the sandbox.
 - **Production** lives on a separate network with no route from the sandbox.
 
@@ -246,7 +246,7 @@ Ordinary builds and tests run inside the agent's own sandbox and don't need this
 | Phase | Scope |
 |---|---|
 | 1 | `init` / `check` (prerequisites + canary), egress proxy with domain allowlist and connection log, `up` / `down` / `status` / `logs` for the controller, guided `init`, and Claude sign-in on `up`. See `docs/phase-1.md` |
-| 1b | Runtimes (Python through uv, Node.js, Go, Rust) added on top of the reference image in the same build, chosen in the guided `init`; declared controller ports on `127.0.0.1`; egress learning (`up --learn`, `warden allow`). See `docs/phase-1b.md` |
+| 1b | Runtimes (Python through uv, Node.js, Go, Rust) added on top of the reference image in the same build, chosen in the guided `init`; declared controller ports on `127.0.0.1`; `warden egress` (list, allow, remove, open, reset). See `docs/phase-1b.md` |
 | 2a | Direct push, core: a `git` section in config; the machine-account token mounted read-only as one fixed file, never an environment variable; a git credential helper and a `gh` wrapper that read it; `github.com` and `api.github.com` on the allowlist; `curl` and `gh` (pinned, checksum-verified) in the reference image; the remote and upstream set up by running git in a throwaway sandboxed container, never on the host |
 | 2b | Direct push, checks: `init` / `check` warn when the token file isn't the user's, isn't mode 0600 or sits in the workspace, when the token has `workflow` scope or more than repository access, and when the default branch doesn't require a pull request and an approval |
 | 3 | Services: MCP servers and app containers on the sandbox network, their ports, per-service egress |

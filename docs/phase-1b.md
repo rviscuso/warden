@@ -1,4 +1,4 @@
-# Phase 1b: runtimes, declared ports and egress learning
+# Phase 1b: runtimes, declared ports and egress commands
 
 Read `DESIGN.md` and `docs/phase-1.md` first. This file is the spec for phase 1b, which builds on
 phase 1 and lands after it. It moves declared ports forward from phase 3. If anything here is
@@ -12,8 +12,8 @@ Three features:
    own sandbox").
 2. **Declared ports.** The user can declare controller ports to open on the host, bound to
    `127.0.0.1` only, so they can see what the agent runs (a Next.js dev server, for example).
-3. **Egress learning.** `warden up --learn` lets the agent reach any public HTTPS host until
-   `warden down` and records each host it used; `warden allow` then offers them one by one for the allowlist.
+3. **Egress commands.** `warden egress` lists, adds and removes allowlist entries, can open egress
+   to any public HTTPS host as a saved setting, and resets to the Anthropic hosts.
 
 Decided in review (2026-12-16):
 
@@ -26,13 +26,15 @@ Decided in review (2026-12-16):
 | Build | One Dockerfile: the reference Dockerfile unchanged (its final stage named), then the runtime steps. A second build `FROM` the reference image ID doesn't work under BuildKit (tested on a real host) |
 | Next.js | Not a runtime: it is a project dependency. Node.js and the npm registry are enough |
 | Ports | Moved forward from phase 3 into this phase |
-| Open egress | Only as a learning mode, from `up --learn` until a plain `up` or `down`, never a saved setting; the allowlist stays the default |
+| Egress commands | `warden egress` with `list`, `allow`, `remove`, `open` and `reset`; learning mode dropped. Changes apply on the next `up` |
+| Open egress | A saved setting (`egress.allow_all`), set by `warden egress open`, cleared only by `warden egress reset`. The proxy still refuses IP literals, non-public addresses and other ports. The allowlist stays the default |
+| Reset | Back to `api.anthropic.com` and `platform.claude.com` only, egress closed |
+| Anthropic hosts | `warden egress remove` refuses them |
 | Rust | rustup, the Rust project's recommended installer, pinned |
 | Changing runtimes later | Run the guided `init` again; no separate command |
 | Image size | No warning |
 | Port binding | `127.0.0.1` only, for every user |
 | Port URLs | Printed as `http://warden.localhost:<host_port>`, so the agent's page doesn't share `localhost` cookies, with a reminder that the page runs outside the sandbox |
-| Learning mode end | `warden down`, or an `up` without `--learn` (after a notice before Apply); no time limit |
 | Spec | This file, separate from `docs/phase-1.md` |
 
 ## Runtimes
@@ -257,79 +259,75 @@ host 127.0.0.1:<host_port> ──published──▶ warden-proxy :<port> ──s
   reaches the declared target and nothing else (a second, undeclared port refuses).
 - Mount validation, hardening and the egress rules don't change.
 
-## Egress learning
+## Egress commands
 
-Building an allowlist by trial and error is slow: the agent fails, the user reads the proxy log,
-edits `egress.allow`, runs `up` again. Learning mode opens egress while the running proxy was
-started by `up --learn`, and records what was used, so the allowlist can be built from what the
-project actually needs. It is never a saved setting: `config.json` has no field for it. Each `up`
-says whether it learns: `up --learn` starts or keeps it, and a plain `up` or `warden down` ends it.
+Editing `egress.allow` by hand is slow and easy to get wrong. `warden egress` manages it, and can
+open egress to any public HTTPS host as a saved setting. Learning mode (`up --learn`, recording
+the hosts used and offering them afterwards) was specified first and dropped in review
+(2026-12-16): a list you edit directly, plus an explicit open setting, is simpler.
 
-### What stays enforced
+```
+warden egress list           the allowlist, and whether egress is open
+warden egress allow HOST...  add entries to egress.allow
+warden egress remove HOST... remove entries from egress.allow
+warden egress open           allow any public HTTPS host, until warden egress reset
+warden egress reset          back to the Anthropic hosts only, and egress closed
+```
 
-Only the allowlist check is lifted. In learning mode the proxy still:
+### Config
+
+`egress` gains one optional field, `allow_all` (a boolean, default `false`, written only when
+`true`). `egress.allow` keeps its rules and is used again as soon as `allow_all` is off.
+
+### Each command
+
+- `list` prints each entry of `egress.allow`, one per line, in the file's order, then either
+  `Egress follows this list.` or `EGRESS OPEN: the agent can reach any public HTTPS host (this
+  list applies again after warden egress reset).` It reads only `config.json` and works without a
+  terminal.
+- `allow HOST...` checks every entry with the `egress.allow` rules (names only, a leading dot for
+  subdomains, no wildcards, IPs, schemes or ports). If any is invalid, nothing is written. Entries
+  already on the list (exactly) are skipped and named. A leading-dot entry is only added if the
+  user types it.
+- `remove HOST...` removes exact entries. An entry that isn't on the list fails the whole command,
+  and nothing is written. `api.anthropic.com` and `platform.claude.com` are refused: Claude Code
+  can't work without them.
+- `open` sets `allow_all`. Before asking, it prints the warning below.
+- `reset` sets `egress.allow` to `api.anthropic.com`, `platform.claude.com` and clears `allow_all`,
+  dropping every other entry, including package registries chosen in `init`.
+- Only `reset` turns `allow_all` off. `allow` and `remove` still edit the list while egress is
+  open, and say that the list applies only after `warden egress reset` (decided in review: the
+  last mode chosen stays until reset).
+- Each command that changes something shows the whole new `config.json` and a diff against the
+  current one, then `Write it? [y/N]`. On `y`, written atomically, mode 0600. Warden writes its own
+  format (the guided `init`'s); comments and key order the user added by hand are not kept, and
+  the prompt says so. A command that would change nothing says so and asks nothing.
+- Changing commands need a terminal; without one they change nothing.
+- They change only `config.json`. The running proxy keeps its flags until the next `warden up`,
+  which shows the change in its diff as usual, and each command ends by saying so.
+
+### Open egress
+
+When `allow_all` is set, `up` starts the proxy with `--allow-all`; the compose file and its diff
+show it, so the approval covers it. Only the allowlist check is lifted. The proxy still:
 - accepts only `CONNECT`, only to the allowed ports (default 443);
 - refuses IP literals: hosts are names only;
 - resolves names itself and refuses private, loopback, link-local, multicast, unspecified and
   carrier-grade NAT addresses, so the agent still can't reach the host, the LAN or a cloud
   metadata service;
-- logs every connection.
+- logs every connection. A host not on the list is logged with `decision: allow` and
+  `reason: "allow-all: not on the allowlist"`.
 
 Mount validation, hardening, the UID and post-start verification don't change.
 
-### `warden up --learn`
+The warning, printed by `warden egress open` before `Write it?` and by every `up` before
+`Apply? [y/N]` while `allow_all` is set:
+`EGRESS OPEN: the agent can reach any public HTTPS host. Anything it can read (the workspace, its
+Claude login) could be sent anywhere. Run warden egress reset to go back to the allowlist.`
 
-- The proxy's command gains `--learn`. The compose file and its diff show it, so the approval
-  covers it.
-- Before `Apply? [y/N]`, `up` prints, on its own lines:
-  `LEARNING MODE: for this run the agent can reach any public HTTPS host. Anything it can read
-  (the workspace, its Claude login) could be sent anywhere. Run warden up without --learn, or
-  warden down, to end it.`
-- State records it (`controller.learning_since`). `status` prints `LEARNING MODE since <time>` at
-  the top, and `check` reports `egress.learning` as a warning while the running proxy learns.
-- No time limit. `up --learn` during a learning run keeps it on and keeps `learning_since`.
-- An `up` without `--learn` during a learning run ends it (decided in review: a mode that a
-  plain `up` silently keeps is easy to forget). Its compose file drops `--learn`, so the diff shows
-  the proxy changing, and before `Apply? [y/N]` it prints `This ends learning mode. Learned hosts
-  are kept; run warden allow to review them.` Answering `n` changes nothing, and learning stays on.
-  On `y`, the learned hosts are merged first (below), then the proxy is replaced, and
-  `learning_since` is cleared only once the new proxy is verified.
-
-### What the proxy records
-
-- A connection to a host that is on the allowlist is logged as today.
-- A connection to a host that isn't is allowed and logged with `decision: allow` and
-  `reason: "learning: not on the allowlist"`.
-- Refusals that learning mode doesn't lift (an address that isn't public, an IP literal, a port
-  that isn't allowed) are logged as denies, as today.
-
-### Keeping what was learned
-
-The proxy's log lives only as long as its container, and ending learning mode recreates the proxy.
-So before `up` or `down` replaces or removes a learning proxy, Warden reads its log and merges each
-learned host into `<state>/learned.json` (0600, atomic): `{host: {first_seen, last_seen,
-connections}}`. If that read fails, `up` and `down` stop and say so, rather than lose it (fail
-closed). Hosts are validated with the allowlist's own rules before they are stored; a line that
-doesn't parse is skipped and counted.
-
-### `warden allow`
-
-```
-warden allow     list learned and recently denied hosts, and ask y/N for each
-```
-
-- Sources: `<state>/learned.json`, plus the `deny` lines for hosts not on the allowlist in the
-  running proxy's log (so it also helps without learning mode).
-- For each host, most-used first: `api.example.com (12 connections, last 2026-12-16T10:02Z), add to
-  egress.allow? [y/N]`. Never a wildcard: a leading-dot entry is only added if the user types it.
-- Then the whole new `config.json` and a diff against the current one, and
-  `Write it? [y/N]`. On `y`, written atomically, mode 0600. Warden writes its own format (the
-  guided `init`'s); comments and key order the user added by hand are not kept, and the prompt says
-  so.
-- Hosts added, or answered `n`, are removed from `learned.json`, so they aren't asked again.
-- It changes only `config.json`: the running proxy keeps its flags until the next `up`, which shows
-  the change in its diff as usual.
-- Only on a terminal; without one, it prints the list and changes nothing.
+`status` prints `EGRESS OPEN` at the top when the running proxy was started with `--allow-all`
+(read from the applied compose file), and `check` reports `egress.open` as a warning while
+`allow_all` is set in the config.
 
 ## Tests
 
@@ -343,15 +341,14 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
 - `up` and `status` print each port as `http://warden.localhost:<host_port>`, followed by the
   reminder line.
 - `warden proxy --forward`: splices, logs, refuses an undeclared target.
-- Proxy `--learn`: an unlisted public host is allowed and logged as learned; private addresses,
-  IP literals and other ports are still refused.
-- `up --learn`: the warning, the state, the merge into `learned.json` before the proxy is replaced
-  or removed, and `up`/`down` stopping when that read fails. `status` and `check` show it.
-- A plain `up` during a learning run: the notice, `--learn` gone from the diff, `n` leaving
-  learning on, and `y` merging, replacing the proxy, then clearing `learning_since`. `up --learn`
-  during a learning run keeps `learning_since`.
-- `warden allow`: ordering, `y`/`n` handling, the config diff, atomic write, no wildcards added,
-  nothing changed without a terminal.
+- Proxy `--allow-all`: an unlisted public host is allowed and logged with its reason; private
+  addresses, IP literals and other ports are still refused.
+- Config: `allow_all` parses, defaults to off, and is written only when on.
+- `warden egress`: each command; invalid or unknown entries writing nothing; the Anthropic hosts
+  refused by `remove`; `open` kept by `allow` and `remove` and cleared by `reset`; the warning; the
+  config diff and atomic write; `n` and no terminal changing nothing.
+- `up` with `allow_all`: `--allow-all` in the proxy's command and the diff, the warning before
+  `Apply?`. `status` and `check` show it.
 - Live tests (opt-in, like the reference build): build with each runtime and run `python3 -V`,
   `uv --version`, `node -v`, `go version`, `cargo -V`, `rustfmt -V` as the user's UID
   with Warden's hardening; `uv python find` and a failing `uv python install`, and a failing
@@ -363,6 +360,5 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
 None left. Resolved in review (2026-12-16): `FROM` an image ID doesn't work under BuildKit, so one
 combined Dockerfile (see Build); Rust through rustup; the uv settings above; changing runtimes by
 running the guided `init` again; no size warning; `127.0.0.1` only; port URLs on
-`warden.localhost` with a reminder that the page runs outside the sandbox; learning mode ends
-with `warden down` or an `up` without `--learn` (first decided as `down` only, then changed: a
-plain `up` is how config changes are applied, and silently staying open is easy to forget).
+`warden.localhost` with a reminder that the page runs outside the sandbox. Learning mode was
+dropped for `warden egress`, with open egress as a saved setting that only `reset` clears.
