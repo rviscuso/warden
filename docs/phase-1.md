@@ -309,7 +309,8 @@ Validation (each rule has a failing test):
   `claude remote-control --name`, so it never starts with `-` (a flag) or `.`. It names the server in
   the Claude app, not its sessions;
 - `max_sessions` is optional, 1 to 8, default 2: how many Claude Code sessions run at once, the one
-  the server starts in `/workspace` included (seen on a real server: "2 of 2"). They share the container's `resources` and the user's Claude plan limits;
+  the server starts in `/workspace` included (seen on a real server: "2 of 2"). They share the
+  container's `resources` and the user's Claude plan limits;
 - resources: `memory_mb` 256 to 65536; `cpus` 0.25 to 64 (fractions allowed); `pids` 64 to 32768;
 - `workspace` must be an absolute path.
 
@@ -847,8 +848,8 @@ Precisely (decided in the M6 review):
     disconnected", "Shutting down"), with no escape codes: under 1 KB in a 10-minute live run, so
     Docker's log stays small and readable.
   - **Its sessions come back.** On start the server brings back the sessions it last served from
-    `/workspace`, so the first session can be an earlier one
-    with an earlier name.
+    `/workspace`, so the first session can be an earlier one with an earlier
+    name.
   - **Restarts.** Per Claude Code's documentation, the server exits after about 10 minutes without
     network, and starting it again within about four hours brings its sessions back. Warden doesn't
     restart it (no restart policy): `status` shows it exited, and `warden up` starts it again.
