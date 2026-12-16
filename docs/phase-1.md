@@ -708,8 +708,8 @@ Precisely (decided in the M5 review):
    be zero, and `NoNewPrivs` must be 1. If not, stop everything and fail.
 7. Read the Remote Control URL from `docker logs warden-controller`, matching `https://claude.ai/code/\S+`,
    with a timeout, inside **one function** (there is no documented stdout API for it yet). Save it in
-   state and print it. If it isn't found, print the last log lines and: "first run? log in with
-   `docker attach warden-controller`, detach with Ctrl-P Ctrl-Q."
+   state and print it. If it isn't found, print the login steps and then the last log lines (see
+   "No URL" below).
 
 `down`: `docker compose -p warden down` (never `-v`). `status`: daemon pin, container states, image,
 start time, last URL. `logs proxy|controller`: the last N lines of that container's log.
@@ -802,9 +802,14 @@ Precisely (decided in the M6 review):
   place. If `up -d` kept the recorded controller container (same ID) and a URL is
   recorded, that URL is kept and the log isn't read. If the controller stops running, the wait ends
   at once. Found: saved in state and printed.
-- **No URL:** exit 1, the containers keep running, and the message says what to do: first run? log
-  in with `docker attach warden-controller` (detach with Ctrl-P Ctrl-Q), then run `warden status`;
-  or `warden down` to stop.
+- **No URL:** exit 1, and the containers keep running. On a first run Claude Code is waiting for a
+  login only the user can do, so `up` prints the steps (`controller.LoginSteps`): `docker attach
+  warden-controller` (press Enter if the screen is blank); answer the first-run questions and log
+  in with a Claude account, since Remote Control doesn't work with an API key; open the link and
+  paste the code back; detach with Ctrl-P Ctrl-Q, never Ctrl-C; then `warden status`. Then, if the
+  log isn't empty, its last 20 lines under "Not a first run?". The error says the containers are
+  verified and still running; the fix is to follow the steps or run `warden down`. `status` prints
+  the same steps while Warden's controller runs with no URL and no incident.
 - **`status [--json]`:** the pin (if it fails: printed, exit 1, nothing else queried); for each of
   `warden-proxy` and `warden-controller`: state (or `not found`), image, start time, ID, and whether
   the ID is the one Warden recorded ("not started by Warden" otherwise); a recorded incident; the

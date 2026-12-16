@@ -254,12 +254,54 @@ func TestUpNoURL(t *testing.T) {
 	h := upHost(t)
 	h.scriptUp("Please log in.\nVisit https://claude.ai/login\n")
 	r := h.run("up")
-	if r.code != ExitFail || !strings.Contains(r.stderr, "docker attach warden-controller` (detach with Ctrl-P Ctrl-Q), then run `warden status`") ||
-		!strings.Contains(r.stderr, "or run `warden down` to stop") || !strings.Contains(r.stderr, "  Visit https://claude.ai/login") {
+	// The login steps come first, then the log for a run that isn't a first.
+	want := "Claude Code hasn't started Remote Control within 1m0s.\n" + controller.LoginSteps +
+		"\nNot a first run? The controller's last log lines:\n  Please log in.\n  Visit https://claude.ai/login\n" +
+		"warden up: waiting for you to log in to Claude Code; the containers are verified and still running\n" +
+		"  fix: follow the steps above, or run `warden down` to stop\n"
+	if r.code != ExitFail || !strings.HasSuffix(r.stderr, want) {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
+	}
+	for _, step := range []string{"docker attach warden-controller", "Ctrl-P then Ctrl-Q", "Don't press Ctrl-C", "Run: warden status"} {
+		if !strings.Contains(controller.LoginSteps, step) {
+			t.Errorf("the login steps lack %q", step)
+		}
 	}
 	if c := h.loadState().Controller; !c.Running() || c.RemoteControlURL != "" {
 		t.Errorf("state %+v: containers stay up for the login, with no URL", c)
+	}
+}
+
+// An empty log (Claude Code draws its first screen only once attached)
+// prints the steps without an empty "last lines" section.
+func TestUpNoURLEmptyLog(t *testing.T) {
+	h := upHost(t)
+	h.scriptUp("")
+	r := h.run("up")
+	if r.code != ExitFail || !strings.Contains(r.stderr, controller.LoginSteps) || strings.Contains(r.stderr, "last log lines") {
+		t.Fatalf("%d\n%s", r.code, r.stderr)
+	}
+}
+
+// status shows the login steps while Warden's controller runs without a
+// URL, and not once the URL is found.
+func TestStatusShowsLoginSteps(t *testing.T) {
+	h := upHost(t)
+	h.scriptUp("")
+	if r := h.run("up"); r.code != ExitFail {
+		t.Fatalf("up: %d", r.code)
+	}
+	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
+	h.fake.On(logsArgs, dockertest.Response{Stdout: "Welcome\n"})
+	r := h.run("status")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "No Remote Control URL recorded.\n"+controller.LoginSteps) {
+		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	h.fake.On(logsArgs, dockertest.Response{Stdout: "Welcome\n" + testURL + "\n"})
+	r = h.run("status")
+	if r.code != ExitOK || strings.Contains(r.stdout, "docker attach") {
+		t.Fatalf("steps shown with a URL:\n%s", r.stdout)
 	}
 }
 
