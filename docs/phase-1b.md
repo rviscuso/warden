@@ -12,20 +12,25 @@ Three features:
    own sandbox").
 2. **Declared ports.** The user can declare controller ports to open on the host, bound to
    `127.0.0.1` only, so they can see what the agent runs (a Next.js dev server, for example).
-3. **Egress learning.** `warden up --learn` lets the agent reach any public HTTPS host for one run
-   and records each host it used; `warden allow` then offers them one by one for the allowlist.
+3. **Egress learning.** `warden up --learn` lets the agent reach any public HTTPS host until
+   `warden down` and records each host it used; `warden allow` then offers them one by one for the allowlist.
 
 Decided in review (2026-12-16):
 
 | Decision | Choice |
 |---|---|
-| Runtime sources | Official releases, pinned by version and SHA-256 in the Dockerfile; Python through uv |
+| Runtime sources | Official releases, pinned by version and SHA-256 in the Dockerfile; Python through uv, Rust through rustup |
 | Runtimes offered | Python, Node.js, Go, Rust; pnpm as an add-on to Node.js |
 | Package registries | Offered per runtime as a separate `y/N`, default no |
 | Build | A second layer on top of the reference image; the reference image is unchanged |
 | Next.js | Not a runtime: it is a project dependency. Node.js and the npm registry are enough |
 | Ports | Moved forward from phase 3 into this phase |
-| Open egress | Only as a learning mode for one run, never a saved setting; the allowlist stays the default |
+| Open egress | Only as a learning mode, from `up --learn` until `down`, never a saved setting; the allowlist stays the default |
+| Rust | rustup, the Rust project's recommended installer, pinned |
+| Changing runtimes later | Run the guided `init` again; no separate command |
+| Image size | No warning |
+| Port binding | `127.0.0.1` only, for every user |
+| Learning mode end | Only `warden down`; no time limit |
 | Spec | This file, separate from `docs/phase-1.md` |
 
 ## Runtimes
@@ -43,13 +48,19 @@ each follows.
 | Node.js | nodejs.org official `linux-x64` / `linux-arm64` archive, current LTS line | `/opt/node` | `node`, `npm`, `npx` |
 | pnpm (only with Node.js) | the npm package archive `registry.npmjs.org/pnpm/-/pnpm-<version>.tgz`, installed from the checked local file with `npm install -g --offline` | `/opt/node` | `pnpm`, `pnpx` |
 | Go | go.dev official archive, newest release | `/opt/go` | `go`, `gofmt` |
-| Rust | static.rust-lang.org standalone archive, current stable, `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` (see open question 2) | `/opt/rust` | `rustc`, `cargo` |
+| Rust | rustup, the Rust project's recommended installer: the `rustup-init` binary from `static.rust-lang.org/rustup/archive/<version>/<target>/rustup-init`, then `rustup-init -y --no-modify-path --profile minimal --component rustfmt,clippy --default-toolchain <exact version>` | `/opt/rust` (`RUSTUP_HOME=/opt/rust/rustup`, `CARGO_HOME=/opt/rust/cargo` during the build) | `rustc`, `cargo`, `rustfmt`, `cargo-clippy`, `rustup` |
 
 Rules (each checked by the contract test):
 - Every download is an `ADD --checksum=sha256:<64 hex>` of an `https://` URL with the exact version
   in it, one stage per architecture so each checksum is a literal (the reference image's pattern).
-- No `curl`, no `wget`, no installer script (`install.sh`, `rustup-init`, the uv or Node install
+- No `curl`, no `wget`, no installer script (`install.sh`, `rustup.sh`, the uv or Node install
   scripts), no extra apt sources or keys, no Corepack.
+- Two tools then download what they install, and check it themselves: `uv python install` (against
+  the checksums built into the pinned uv) and `rustup-init` (against the SHA-256 of each component
+  in the Rust release manifest, fetched over HTTPS from `static.rust-lang.org`). That is the
+  providers' recommended way to install them. It is weaker than a literal checksum in the
+  Dockerfile, because the Rust manifest is trusted over HTTPS rather than pinned. The exact
+  toolchain version is still pinned, and `rustup-init` itself is pinned by a literal checksum.
 - Everything is installed outside `/home`, owned by root, not writable by the agent.
 - The reference image ends with `USER 65534:65534`, so installing into `/opt` needs root. The
   runtime Dockerfile sets `USER 0` once, right after its first `FROM`, and its last instruction is
@@ -61,15 +72,33 @@ Rules (each checked by the contract test):
   image contract (`docs/phase-1.md`), checked after the build as today.
 - Environment the fragments set in the image, so the tools don't download or phone home on
   their own:
-  - Python: `UV_PYTHON_DOWNLOADS=manual` (uv never fetches a Python by itself at run time) and
-    `UV_PYTHON_INSTALL_DIR=/opt/uv/python` (so uv finds the installed one); see open question 3.
+  - Python (uv):
+    - `UV_PYTHON_INSTALL_DIR=/opt/uv/python`: where the build installs Python, and where uv looks
+      for its managed Pythons at run time, so it finds that one instead of looking in the agent home.
+    - `UV_PYTHON_DOWNLOADS=never`: uv never downloads a Python while the agent works, even when asked
+      (`/opt` is read-only to the agent, and the downloads come from `github.com`, which isn't
+      offered). A project that needs another Python version gets uv's clear "no interpreter found"
+      error instead.
+    - `UV_LINK_MODE=copy`: uv's cache (agent home) and a project's virtual environment (workspace)
+      are on different mounts, where uv can't hard-link. Copying is what uv would fall back to
+      anyway; this only removes the warning.
+    - At build time, `uv python install --default <exact version>` with `UV_PYTHON_BIN_DIR=/usr/local/bin`
+      puts `python` and `python3` on `PATH`.
+    - The live test proves these against the pinned uv version: `uv python find` prints the
+      `/opt/uv/python` one, and `uv python install 3.12` fails without a download.
   - Node.js: `NEXT_TELEMETRY_DISABLED=1`, `NPM_CONFIG_UPDATE_NOTIFIER=false`,
     `NPM_CONFIG_PREFIX=/home/agent/.npm-global` (global installs go to the agent home, since
     `/opt` is read-only to the agent).
   - Go: `GOTOOLCHAIN=local` (never downloads another toolchain), `GOTELEMETRY=off`.
-  - Rust: none.
+  - Rust: `RUSTUP_HOME=/opt/rust/rustup` (the installed toolchain, read-only),
+    `CARGO_HOME=/home/agent/.cargo` (cargo's registry cache and `cargo install` output, writable),
+    `/opt/rust/cargo/bin` on `PATH` (the tools installed at build time), and
+    `RUSTUP_AUTO_INSTALL=0` (a project's `rust-toolchain.toml` naming another version fails clearly
+    instead of starting a download). The live test confirms that the pinned rustup honors it.
 - Caches and package stores go to the agent home (`~/.cache/uv`, `~/.npm`, pnpm's store, `~/go`,
   `~/.cargo`), which persists between runs. The workspace stays only the repository.
+- No size warning: all four runtimes add roughly 1.5–2 GB, and the summary line before
+  `Build it now?` lists what will be installed.
 
 ### Build
 
@@ -121,8 +150,8 @@ The controller image question (`docs/phase-1.md`, step 6) changes only on `build
    build runs first (or is reused), then the runtime build.
 4. The contract check runs on the final image, whose ID goes into `controller.image`.
 
-Changing the runtimes later means running the guided `init` again (delete `config.json` first).
-Open question 4: a dedicated command for that.
+Changing the runtimes later means running the guided `init` again (delete `config.json` first;
+decided in review: no separate command).
 
 ### Contract check on every `check` and `up`
 
@@ -188,9 +217,10 @@ host 127.0.0.1:<host_port> ──published──▶ warden-proxy :<port> ──s
 ## Egress learning
 
 Building an allowlist by trial and error is slow: the agent fails, the user reads the proxy log,
-edits `egress.allow`, runs `up` again. Learning mode opens egress for one run and records what was
+edits `egress.allow`, runs `up` again. Learning mode opens egress until `down` and records what was
 used, so the allowlist can be built from what the project actually needs. It is never a saved
-setting: `config.json` has no field for it, and the next plain `up` is restricted again.
+setting: `config.json` has no field for it. A learning run lasts until `warden down`, and the
+next `up` after that is restricted again unless it passes `--learn`.
 
 ### What stays enforced
 
@@ -210,11 +240,13 @@ Mount validation, hardening, the UID and post-start verification don't change.
   covers it.
 - Before `Apply? [y/N]`, `up` prints, on its own lines:
   `LEARNING MODE: for this run the agent can reach any public HTTPS host. Anything it can read
-  (the workspace, its Claude login) could be sent anywhere. Run warden up without --learn to end it.`
+  (the workspace, its Claude login) could be sent anywhere. Only warden down ends it.`
 - State records it (`controller.learning_since`). `status` prints `LEARNING MODE since <time>` at
   the top, and `check` reports `egress.learning` as a warning while the running proxy learns.
-- It ends with the next `up` without `--learn` (the diff shows the proxy's command change, and only
-  the proxy is recreated) or with `down`.
+- It ends only with `warden down` (decided in review): no time limit. An `up` without `--learn`
+  during a learning run keeps learning mode (its compose file still passes `--learn`, so the diff
+  shows no change to it) and prints `Learning mode is still on; warden down ends it.` The next `up`
+  after `down` is restricted again unless it passes `--learn`.
 
 ### What the proxy records
 
@@ -269,27 +301,18 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
 - `warden allow`: ordering, `y`/`n` handling, the config diff, atomic write, no wildcards added,
   nothing changed without a terminal.
 - Live tests (opt-in, like the reference build): build with each runtime and run `python3 -V`,
-  `uv --version`, `node -v`, `pnpm -v`, `go version`, `cargo -V` as the user's UID with Warden's
-  hardening; `up` with a declared port and a server in the controller, reached from the host on
+  `uv --version`, `node -v`, `pnpm -v`, `go version`, `cargo -V`, `rustfmt -V` as the user's UID
+  with Warden's hardening; `uv python find` and a failing `uv python install`, and a failing
+  toolchain auto-install in a project with `rust-toolchain.toml`, with no download attempted; `up` with a declared port and a server in the controller, reached from the host on
   `127.0.0.1` and not on the host's other addresses.
 
 ## Open questions
 
 1. **`FROM` an image ID under BuildKit.** Does the default `docker` driver resolve
-   `FROM sha256:<ID>` locally? If not: build both in one multi-stage Dockerfile (the reference
-   Dockerfile unchanged as its first stages), which gives up the separate second layer. Needs a
-   real-host prototype first.
-2. **Rust without its installer script.** The standalone archive installs through its own
-   `install.sh`, which the image contract forbids. Copy the archive's component directories
-   (`rustc`, `cargo`, `rust-std-<target>`) into `/opt/rust` instead, or allow that one script
-   from a checked archive?
-3. **uv settings.** Which uv environment variables keep it from downloading Pythons at run time
-   while still finding the one in `/opt/uv/python` (`UV_PYTHON_DOWNLOADS=manual` and a fixed
-   `UV_PYTHON_INSTALL_DIR`), to be confirmed against the pinned uv version.
-4. **Changing runtimes later.** Is re-running the guided `init` enough, or should there be a
-   `warden image` command that rebuilds with a new selection and updates `controller.image`?
-5. **Image size.** All four runtimes add roughly 1.5–2 GB. Acceptable, or warn above a size?
-6. **Port binding.** Is `127.0.0.1`-only right for every user, or will some need `0.0.0.0` (with a
-   loud warning)? This spec says never.
-7. **Learning mode limit.** Should a learning run end by itself after some time (for example 8
-   hours), or only when the user runs `up` or `down`? This spec says only by the user.
+   `FROM sha256:<ID>` locally? To be tested on a real host before implementation. If not: build
+   both in one multi-stage Dockerfile (the reference Dockerfile unchanged as its first stages),
+   which gives up the separate second layer.
+
+Resolved in review (2026-12-16): Rust through rustup; the uv settings above; changing runtimes by
+running the guided `init` again; no size warning; `127.0.0.1` only; learning mode ends only with
+`warden down`.
