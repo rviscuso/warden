@@ -49,7 +49,7 @@ each follows.
 | Runtime | Source | Installed to | On `PATH` |
 |---|---|---|---|
 | Python | `uv` release binary (GitHub, astral-sh/uv), then `uv python install <exact version>` (python-build-standalone, checked by uv against the checksums built into that uv version) | `/opt/uv`, Pythons in `/opt/uv/python` | `uv`, `uvx`, `python`, `python3` |
-| Node.js | nodejs.org official `linux-x64` / `linux-arm64` archive, current LTS line | `/opt/node` | `node`, `npm`, `npx` |
+| Node.js | nodejs.org official `linux-x64` / `linux-arm64` archive, current LTS line; it needs `libatomic1`, which the reference image installs, and the build runs `node --version` so a Node.js that can't start fails the build | `/opt/node` | `node`, `npm`, `npx` |
 | Go | go.dev official archive, newest release | `/opt/go` | `go`, `gofmt` |
 | Rust | rustup, the Rust project's recommended installer: the `rustup-init` binary from `static.rust-lang.org/rustup/archive/<version>/<target>/rustup-init`, then `rustup-init -y --no-modify-path --profile minimal --component rustfmt,clippy --default-toolchain <exact version>` | `/opt/rust` (`RUSTUP_HOME=/opt/rust/rustup`, `CARGO_HOME=/opt/rust/cargo` during the build) | `rustc`, `cargo`, `rustfmt`, `cargo-clippy`, `rustup` |
 

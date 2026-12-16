@@ -653,7 +653,7 @@ Built by the guided `init` from the copy compiled into the binary (see "Guided i
 image contract in `DESIGN.md`:
 - `debian:trixie-slim` base (Debian 13, the current stable release; bookworm is past its regular
   security support), pinned by digest (`sha256:f6b08b09…3ec4`, recorded on the operator's host on
-  2026-11-02; the contract test refuses the all-zero placeholder); `ca-certificates`, `git`, `ripgrep`, `less`, `procps`;
+  2026-11-02; the contract test refuses the all-zero placeholder); `ca-certificates`, `git`, `ripgrep`, `less`, `procps`, `libatomic1` (Node.js needs it, phase 1b);
 - Claude Code installed **outside `$HOME`**;
 - no `USER root` entrypoint, no firewall, no `iptables`: the image runs as whatever UID Warden passes;
 - `HOME=/home/agent`, `WORKDIR /workspace`.
@@ -681,8 +681,8 @@ Precisely (decided in the M5 review):
   Ubuntu's `docker.io`, `docker-buildx-plugin` for Docker's `docker-ce`); the legacy builder has no
   `ADD --checksum`, `ADD --chmod` or `TARGETARCH`. Warden itself doesn't need buildx. Updating means
   changing the version and both checksums and rebuilding.
-- **No `curl` or installer script** in the image; `ca-certificates`, `git`, `ripgrep`, `less` and
-  `procps` from Debian, with the apt lists removed.
+- **No `curl` or installer script** in the image; `ca-certificates`, `git`, `ripgrep`, `less`,
+  `procps` and `libatomic1` from Debian, with the apt lists removed.
 - **`ENV HOME=/home/agent DISABLE_AUTOUPDATER=1`** (Warden sets `DISABLE_AUTOUPDATER` too; the image
   is safe on its own). `/home/agent` exists, root-owned 0755: Warden mounts the agent home over it.
 - **`USER 65534:65534`** (nobody), so a plain `docker run` of the image isn't root. Warden always
