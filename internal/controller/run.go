@@ -287,6 +287,7 @@ func Up(env Env) error {
 		Resources:         hardening.Resources{MemoryMB: res.MemoryMB, CPUs: res.CPUs, Pids: res.PIDs},
 		Host:              hardening.Host{MPTCP: mptcp},
 		Ports:             cfg.Controller.Ports,
+		AllowAll:          cfg.Egress.AllowAll,
 	})
 	if err != nil {
 		return err
@@ -312,6 +313,9 @@ func Up(env Env) error {
 		fmt.Fprintln(env.Stdout, "No changes since the last apply.")
 	default:
 		fmt.Fprintf(env.Stdout, "Changes since the last apply:\n\n%s\n", Diff([]byte(prev), b))
+	}
+	if cfg.Egress.AllowAll {
+		fmt.Fprintf(env.Stderr, "\n%s\n\n", OpenWarning)
 	}
 	fmt.Fprint(env.Stderr, "Apply? [y/N] ")
 	if !confirmed(env.Stdin) {
@@ -521,6 +525,8 @@ type StatusReport struct {
 	Incident   string            `json:"incident,omitempty"` // evidence of a failed verification
 	// Ports are the declared ports, while the proxy up started runs.
 	Ports []PortURL `json:"ports,omitempty"`
+	// EgressOpen: the running proxy was started with --allow-all.
+	EgressOpen bool `json:"egress_open,omitempty"`
 }
 
 // Status reports the pin and both containers.
@@ -549,11 +555,17 @@ func Status(env Env, jsonOut bool) error {
 		if rep.Ports, err = appliedPorts(c.AppliedCompose); err != nil {
 			return err
 		}
+		if rep.EgressOpen, err = appliedAllowAll(c.AppliedCompose); err != nil {
+			return err
+		}
 	}
 	if jsonOut {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(rep)
+	}
+	if rep.EgressOpen {
+		fmt.Fprintf(env.Stdout, "%s\n\n", OpenStatus)
 	}
 	fmt.Fprintf(env.Stdout, "Daemon: %s at %s (matches the pin)\n\n", rep.Daemon.ID, rep.Daemon.Socket)
 	for _, cs := range rep.Containers {

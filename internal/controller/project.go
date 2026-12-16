@@ -46,6 +46,8 @@ type ProxyParams struct {
 	Forwards  []config.Port
 	ForwardTo string
 	Publish   bool
+	// AllowAll starts the proxy with --allow-all (egress.allow_all).
+	AllowAll bool
 }
 
 // ProxyService is the egress proxy as every Warden project runs it: up's
@@ -64,6 +66,9 @@ func ProxyService(p ProxyParams) (compose.Service, error) {
 		cmd = append(cmd, "--allow", a)
 	}
 	cmd = append(cmd, "--ports", "443")
+	if p.AllowAll {
+		cmd = append(cmd, "--allow-all")
+	}
 	if len(p.Forwards) > 0 && p.ForwardTo == "" {
 		return compose.Service{}, errors.New("controller: ports are declared but nothing to forward them to")
 	}
@@ -115,6 +120,7 @@ type Params struct {
 	Resources         hardening.Resources
 	Host              hardening.Host
 	Ports             []config.Port // controller.ports, published by the proxy
+	AllowAll          bool          // egress.allow_all: the proxy allows any public host
 }
 
 // Project builds up's compose project.
@@ -130,7 +136,7 @@ func Project(p Params) (compose.File, error) {
 	proxy, err := ProxyService(ProxyParams{
 		UID: p.UID, GID: p.GID, ContainerName: ProxyName,
 		RuntimeImage: p.RuntimeImage, Binary: p.Binary, Allow: p.Allow, Host: p.Host,
-		Forwards: p.Ports, ForwardTo: ControllerName, Publish: true,
+		Forwards: p.Ports, ForwardTo: ControllerName, Publish: true, AllowAll: p.AllowAll,
 	})
 	if err != nil {
 		return compose.File{}, err

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -205,5 +206,38 @@ func TestGoldenWithPorts(t *testing.T) {
 	// Rendering against a policy without the ports refuses them.
 	if _, err := compose.Render(f, testPolicy); err == nil {
 		t.Fatal("published ports accepted without declared ports")
+	}
+}
+
+// TestAllowAllFlag: egress.allow_all adds --allow-all to the proxy's
+// command and changes nothing else; without it the command has none.
+func TestAllowAllFlag(t *testing.T) {
+	p := testParams()
+	plain, err := Project(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.AllowAll = true
+	open, err := Project(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, oc := plain.Services["proxy"].Command, open.Services["proxy"].Command
+	if slices.Contains(pc, "--allow-all") || !slices.Equal(append(slices.Clone(pc), "--allow-all"), oc) {
+		t.Fatalf("proxy commands:\n%v\n%v", pc, oc)
+	}
+	a, _ := compose.Render(plain, testPolicy)
+	b, _ := compose.Render(open, testPolicy)
+	// JSON adds a comma after "443": that line changes too.
+	if d := Diff(a, b); strings.Count(d, "\n+ ") != 2 || strings.Count(d, "\n- ") != 1 || !strings.Contains(d, `+        "--allow-all"`) {
+		t.Errorf("diff:\n%s", d)
+	}
+	for applied, want := range map[string]bool{string(a): false, string(b): true} {
+		if got, err := appliedAllowAll(applied); err != nil || got != want {
+			t.Errorf("appliedAllowAll: %v %v, want %v", got, err, want)
+		}
+	}
+	if _, err := appliedAllowAll("not json"); err == nil {
+		t.Error("appliedAllowAll accepted a broken file")
 	}
 }

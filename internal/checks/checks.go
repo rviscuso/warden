@@ -151,6 +151,7 @@ func Run(env Env) *Report {
 	r.sharedMounts()
 	if env.Mode == ModeCheck {
 		r.hostPorts()
+		r.egressOpen()
 	}
 	r.canary()
 	return r.rep
@@ -649,6 +650,21 @@ func (r *run) daemonPin() {
 // Warden listens on it and closes. A port that's taken passes only if
 // Warden's own running proxy, by the container ID up recorded, publishes it
 // there.
+// egressOpen warns while egress.allow_all is set: the next up starts the
+// proxy without the allowlist check (docs/phase-1b.md, "Open egress").
+func (r *run) egressOpen() {
+	const id, title = "egress.open", "egress follows the allowlist"
+	if !r.need(id, title, "config.valid") {
+		return
+	}
+	if !r.rep.Config.Egress.AllowAll {
+		r.pass(id, title, "egress.allow_all is off")
+		return
+	}
+	r.warn(id, title, "EGRESS OPEN: egress.allow_all is set, so the agent can reach any public HTTPS host",
+		"run warden egress reset to go back to the allowlist")
+}
+
 func (r *run) hostPorts() {
 	const id, title = "host.ports", "declared host ports are free on 127.0.0.1"
 	if !r.need(id, title, "config.valid") {
