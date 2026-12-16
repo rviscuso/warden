@@ -32,8 +32,13 @@ func runController(e *env, name string, fn func(controller.Env) error) int {
 		err = fn(ce)
 	}
 	if err != nil {
-		fmt.Fprintf(e.stderr, "warden %s: %v\n", name, err)
-		if fix := controller.Fix(err); fix != "" {
+		// An error that carries its fix shows it once, on its own line.
+		msg, fix := err.Error(), controller.Fix(err)
+		if fix != "" {
+			msg = strings.Replace(msg, " (fix: "+fix+")", "", 1)
+		}
+		fmt.Fprintf(e.stderr, "warden %s: %s\n", name, msg)
+		if fix != "" {
 			fmt.Fprintf(e.stderr, "  fix: %s\n", fix)
 		}
 		return ExitFail

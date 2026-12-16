@@ -12,7 +12,9 @@ import (
 
 	"github.com/rviscuso/warden/internal/checks/checkstest"
 	"github.com/rviscuso/warden/internal/controller"
+	"github.com/rviscuso/warden/internal/docker"
 	"github.com/rviscuso/warden/internal/docker/dockertest"
+	"github.com/rviscuso/warden/internal/paths"
 )
 
 var (
@@ -710,5 +712,21 @@ func TestDownStatusLogsWithoutAConfig(t *testing.T) {
 		if h.loadState().Controller.Running() {
 			t.Errorf("%s: state still records running containers after down", name)
 		}
+	}
+}
+
+// An error that carries its fix prints that fix once, on its own line.
+func TestControllerErrorFixShownOnce(t *testing.T) {
+	h := upHost(t)
+	dc := filepath.Join(h.stateDir(), "docker-config")
+	if err := os.WriteFile(filepath.Join(dc, ".token_seed"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.envHook = func(e *env) { e.newRunner = func(o docker.Options) (docker.Runner, error) { return docker.New(o) } }
+	r := h.run("down")
+	if r.code != ExitFail || strings.Count(r.stderr, "fix:") != 1 ||
+		!strings.Contains(r.stderr, "must be empty but contains .token_seed") ||
+		!strings.Contains(r.stderr, "\n  fix: rm -r "+paths.ShellQuote(dc)+" && warden init\n") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
 }
