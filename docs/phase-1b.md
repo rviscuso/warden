@@ -1,0 +1,295 @@
+# Phase 1b: runtimes, declared ports and egress learning
+
+Read `DESIGN.md` and `docs/phase-1.md` first. This file is the spec for phase 1b, which builds on
+phase 1 and lands after it. It moves declared ports forward from phase 3. If anything here is
+ambiguous or looks wrong, stop and ask; don't guess.
+
+Three features:
+
+1. **Runtimes.** The guided `init` can add language runtimes (Python, Node.js with pnpm, Go, Rust)
+   to the controller image it builds, so the agent can run, build and test projects in those
+   languages inside its sandbox (`DESIGN.md` §9: "Ordinary builds and tests run inside the agent's
+   own sandbox").
+2. **Declared ports.** The user can declare controller ports to open on the host, bound to
+   `127.0.0.1` only, so they can see what the agent runs (a Next.js dev server, for example).
+3. **Egress learning.** `warden up --learn` lets the agent reach any public HTTPS host for one run
+   and records each host it used; `warden allow` then offers them one by one for the allowlist.
+
+Decided in review (2026-12-16):
+
+| Decision | Choice |
+|---|---|
+| Runtime sources | Official releases, pinned by version and SHA-256 in the Dockerfile; Python through uv |
+| Runtimes offered | Python, Node.js, Go, Rust; pnpm as an add-on to Node.js |
+| Package registries | Offered per runtime as a separate `y/N`, default no |
+| Build | A second layer on top of the reference image; the reference image is unchanged |
+| Next.js | Not a runtime: it is a project dependency. Node.js and the npm registry are enough |
+| Ports | Moved forward from phase 3 into this phase |
+| Open egress | Only as a learning mode for one run, never a saved setting; the allowlist stays the default |
+| Spec | This file, separate from `docs/phase-1.md` |
+
+## Runtimes
+
+### Catalog
+
+Compiled into the binary, next to the reference Dockerfile (`images/`). Each runtime is pinned
+by exact version, with one SHA-256 per architecture (`amd64`, `arm64`), as literals in its
+Dockerfile fragment. Versions are chosen when this phase is implemented; the table shows the line
+each follows.
+
+| Runtime | Source | Installed to | On `PATH` |
+|---|---|---|---|
+| Python | `uv` release binary (GitHub, astral-sh/uv), then `uv python install <exact version>` (python-build-standalone, checked by uv against the checksums built into that uv version) | `/opt/uv`, Pythons in `/opt/uv/python` | `uv`, `uvx`, `python`, `python3` |
+| Node.js | nodejs.org official `linux-x64` / `linux-arm64` archive, current LTS line | `/opt/node` | `node`, `npm`, `npx` |
+| pnpm (only with Node.js) | the npm package archive `registry.npmjs.org/pnpm/-/pnpm-<version>.tgz`, installed from the checked local file with `npm install -g --offline` | `/opt/node` | `pnpm`, `pnpx` |
+| Go | go.dev official archive, newest release | `/opt/go` | `go`, `gofmt` |
+| Rust | static.rust-lang.org standalone archive, current stable, `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` (see open question 2) | `/opt/rust` | `rustc`, `cargo` |
+
+Rules (each checked by the contract test):
+- Every download is an `ADD --checksum=sha256:<64 hex>` of an `https://` URL with the exact version
+  in it, one stage per architecture so each checksum is a literal (the reference image's pattern).
+- No `curl`, no `wget`, no installer script (`install.sh`, `rustup-init`, the uv or Node install
+  scripts), no extra apt sources or keys, no Corepack.
+- Everything is installed outside `/home`, owned by root, not writable by the agent.
+- The reference image ends with `USER 65534:65534`, so installing into `/opt` needs root. The
+  runtime Dockerfile sets `USER 0` once, right after its first `FROM`, and its last instruction is
+  `USER 65534:65534`. The contract test allows `USER 0` only there (the reference Dockerfile's
+  rule, no root `USER` anywhere, stays as it is), and the contract check on the built image still
+  requires a non-root user.
+- The final stage keeps the reference image's `USER 65534:65534`, `WORKDIR /workspace`, `HOME` and
+  `DISABLE_AUTOUPDATER`, and adds no `ENTRYPOINT` or `CMD`. The result must pass the controller
+  image contract (`docs/phase-1.md`), checked after the build as today.
+- Environment the fragments set in the image, so the tools don't download or phone home on
+  their own:
+  - Python: `UV_PYTHON_DOWNLOADS=manual` (uv never fetches a Python by itself at run time) and
+    `UV_PYTHON_INSTALL_DIR=/opt/uv/python` (so uv finds the installed one); see open question 3.
+  - Node.js: `NEXT_TELEMETRY_DISABLED=1`, `NPM_CONFIG_UPDATE_NOTIFIER=false`,
+    `NPM_CONFIG_PREFIX=/home/agent/.npm-global` (global installs go to the agent home, since
+    `/opt` is read-only to the agent).
+  - Go: `GOTOOLCHAIN=local` (never downloads another toolchain), `GOTELEMETRY=off`.
+  - Rust: none.
+- Caches and package stores go to the agent home (`~/.cache/uv`, `~/.npm`, pnpm's store, `~/go`,
+  `~/.cargo`), which persists between runs. The workspace stays only the repository.
+
+### Build
+
+A second build on top of the reference image, `FROM` its image ID, never a tag:
+
+```
+FROM <reference image ID> AS base        (the ID the reference build just recorded)
+… one block per chosen runtime, in the catalog's order …
+FROM <last block>
+USER 65534:65534
+```
+
+- Warden generates this Dockerfile from fixed fragments compiled into the binary, in a fixed order,
+  into a fresh `<state>/build/<random>/context/` holding only that file, as the reference build
+  does. The same build rules apply: `docker buildx build --progress=plain --iidfile …`, the build's
+  own empty Docker config, output streamed through `termsafe`, 20 minutes, directory always
+  removed.
+- If the user chooses no runtime, there is no second build: the controller image is the reference
+  image, exactly as today.
+- Open question 1: whether BuildKit's default `docker` driver resolves `FROM sha256:<ID>` from the
+  local image store without trying a registry. To be proven on a real host before implementation.
+- The reference build record (`<state>/reference-image.json`) gains the runtime build:
+  `{runtimes: ["python", "node", …], dockerfile_sha256, image_id}`. A later guided `init` offers a
+  recorded build as the default only if the reference part is reusable (as today), the selection
+  is the same, the generated Dockerfile's SHA-256 matches and the image is local and passes the
+  contract.
+
+### Guided `init`
+
+The controller image question (`docs/phase-1.md`, step 6) changes only on `build`:
+
+1. For each runtime, in catalog order: `Add Python (uv, Python 3.x.y)? [y/N]`, then Node.js, then,
+   only if Node.js was chosen, `Add pnpm <version>? [y/N]`, then Go, then Rust. Each line names the
+   exact version that would be installed.
+2. For each chosen runtime, a separate question naming the exact hosts:
+   `Allow the Python package index (pypi.org, files.pythonhosted.org)? [y/N]`. On `y` those hosts
+   are added to `egress.allow`, which the final review shows like every other change.
+
+   | Runtime | Hosts |
+   |---|---|
+   | Python | `pypi.org`, `files.pythonhosted.org` |
+   | Node.js (and pnpm) | `registry.npmjs.org` |
+   | Go | `proxy.golang.org`, `sum.golang.org` |
+   | Rust | `index.crates.io`, `static.crates.io` |
+
+   Without them the agent can run code but can't install packages. `github.com` is never offered
+   here: allowing it lets the agent send data almost anywhere.
+3. One summary line, the exact build command(s) and `Build it now? [y/N]`, as today. The reference
+   build runs first (or is reused), then the runtime build.
+4. The contract check runs on the final image, whose ID goes into `controller.image`.
+
+Changing the runtimes later means running the guided `init` again (delete `config.json` first).
+Open question 4: a dedicated command for that.
+
+### Contract check on every `check` and `up`
+
+Today the contract is checked only when the guided `init` asks for the image, so an ID typed into
+`config.json` by hand isn't checked. Phase 1b adds a `controller.image` check to `check` and `up`
+(id `controller.image`, after `daemon.reachable`): the image is local and passes the contract.
+This matters more once users build their own images.
+
+## Declared ports
+
+### Config
+
+```json
+"controller": {
+  …,
+  "ports": [ { "port": 3000 }, { "port": 5173, "host_port": 8080 } ]
+}
+```
+
+- `ports` is optional; default none. At most 8 entries.
+- `port`: the port the agent's server listens on inside the controller, 1–65535, except 3128:
+  the proxy listens on the same port number to forward it, and 3128 is its egress port.
+- `host_port`: optional, default `port`; 1024–65535 (Warden never asks for a privileged port).
+- No two entries share a `port` or a `host_port`.
+- There is no field for the host address: every port is bound to **`127.0.0.1` only**. To reach it
+  from another machine, the user forwards it, for example `ssh -L 3000:127.0.0.1:3000 <server>`.
+  Binding other addresses would expose whatever the agent runs to the network.
+- Ports are inbound only: they don't change egress.
+
+### How a port reaches the controller
+
+The controller is on the `internal` sandbox network, and Docker doesn't publish ports for a
+container that has only internal networks. The controller stays there. Instead the **proxy
+container**, already the only container on both networks, also forwards the declared ports:
+
+```
+host 127.0.0.1:<host_port> ──published──▶ warden-proxy :<port> ──sandbox network──▶ warden-controller:<port>
+```
+
+- `warden proxy` gains `--forward <listen port>=<target host>:<port>`, repeated. Warden passes
+  exactly one per declared port, with the target always `warden-controller`. It accepts plain TCP
+  and splices both ways; it never connects anywhere else, and it refuses a target that isn't on the
+  flag.
+- The proxy service publishes `127.0.0.1:<host_port>:<port>` for each declared port, and nothing
+  else. `compose.Validate` refuses any published port not bound to `127.0.0.1`, and any on a
+  service other than the proxy.
+- Each forwarded connection is logged like a tunnel: a JSON line when it opens and one when it
+  closes (client, port, bytes, duration), so `warden logs proxy` shows who connected.
+- The agent's server must listen on all interfaces inside the controller (`0.0.0.0`), not only
+  `localhost`: Next.js `next dev` does by default; Vite needs `--host`. The README says so.
+- `up` shows the published ports in the compose file and its diff, so adding a port needs the
+  same `y` as any other change. After start, `up` and `status` print each port as
+  `http://127.0.0.1:<host_port>` (the URL is printed, never opened).
+
+### Checks
+
+- `host.ports` (`check`, `up`): every `host_port` is free on `127.0.0.1` (Warden listens on it
+  briefly and closes), unless Warden's own running proxy holds it.
+- The canary gains `canary.forward`: through a forward to the canary's own listener, a connection
+  reaches the declared target and nothing else (a second, undeclared port refuses).
+- Mount validation, hardening and the egress rules don't change.
+
+## Egress learning
+
+Building an allowlist by trial and error is slow: the agent fails, the user reads the proxy log,
+edits `egress.allow`, runs `up` again. Learning mode opens egress for one run and records what was
+used, so the allowlist can be built from what the project actually needs. It is never a saved
+setting: `config.json` has no field for it, and the next plain `up` is restricted again.
+
+### What stays enforced
+
+Only the allowlist check is lifted. In learning mode the proxy still:
+- accepts only `CONNECT`, only to the allowed ports (default 443);
+- refuses IP literals: hosts are names only;
+- resolves names itself and refuses private, loopback, link-local, multicast, unspecified and
+  carrier-grade NAT addresses, so the agent still can't reach the host, the LAN or a cloud
+  metadata service;
+- logs every connection.
+
+Mount validation, hardening, the UID and post-start verification don't change.
+
+### `warden up --learn`
+
+- The proxy's command gains `--learn`. The compose file and its diff show it, so the approval
+  covers it.
+- Before `Apply? [y/N]`, `up` prints, on its own lines:
+  `LEARNING MODE: for this run the agent can reach any public HTTPS host. Anything it can read
+  (the workspace, its Claude login) could be sent anywhere. Run warden up without --learn to end it.`
+- State records it (`controller.learning_since`). `status` prints `LEARNING MODE since <time>` at
+  the top, and `check` reports `egress.learning` as a warning while the running proxy learns.
+- It ends with the next `up` without `--learn` (the diff shows the proxy's command change, and only
+  the proxy is recreated) or with `down`.
+
+### What the proxy records
+
+- A connection to a host that is on the allowlist is logged as today.
+- A connection to a host that isn't is allowed and logged with `decision: allow` and
+  `reason: "learning: not on the allowlist"`.
+- Refusals that learning mode doesn't lift (an address that isn't public, an IP literal, a port
+  that isn't allowed) are logged as denies, as today.
+
+### Keeping what was learned
+
+The proxy's log lives only as long as its container, and ending learning mode recreates the proxy.
+So before `up` or `down` replaces or removes a learning proxy, Warden reads its log and merges each
+learned host into `<state>/learned.json` (0600, atomic): `{host: {first_seen, last_seen,
+connections}}`. If that read fails, `up` and `down` stop and say so, rather than lose it (fail
+closed). Hosts are validated with the allowlist's own rules before they are stored; a line that
+doesn't parse is skipped and counted.
+
+### `warden allow`
+
+```
+warden allow     list learned and recently denied hosts, and ask y/N for each
+```
+
+- Sources: `<state>/learned.json`, plus the `deny` lines for hosts not on the allowlist in the
+  running proxy's log (so it also helps without learning mode).
+- For each host, most-used first: `api.example.com (12 connections, last 2026-12-16T10:02Z), add to
+  egress.allow? [y/N]`. Never a wildcard: a leading-dot entry is only added if the user types it.
+- Then the whole new `config.json` and a diff against the current one, and
+  `Write it? [y/N]`. On `y`, written atomically, mode 0600. Warden writes its own format (the
+  guided `init`'s); comments and key order the user added by hand are not kept, and the prompt says
+  so.
+- Hosts added, or answered `n`, are removed from `learned.json`, so they aren't asked again.
+- It changes only `config.json`: the running proxy keeps its flags until the next `up`, which shows
+  the change in its diff as usual.
+- Only on a terminal; without one, it prints the list and changes nothing.
+
+## Tests
+
+- Contract test (`images/images_test.go`) over every fragment and every combination of runtimes
+  (Python, Node.js, Node.js+pnpm, Go, Rust: 24 combinations): every rule above; every download
+  pinned with a literal checksum per architecture; the fixed order; the reference image untouched.
+- Guided `init`: each question, the registry hosts added only on `y`, the record and its reuse
+  rules, no second build when nothing is chosen.
+- Config: each `ports` rule has a failing test.
+- Compose: published ports only on the proxy, only `127.0.0.1`, exactly the declared ones.
+- `warden proxy --forward`: splices, logs, refuses an undeclared target.
+- Proxy `--learn`: an unlisted public host is allowed and logged as learned; private addresses,
+  IP literals and other ports are still refused.
+- `up --learn`: the warning, the state, the merge into `learned.json` before the proxy is replaced
+  or removed, and `up`/`down` stopping when that read fails. `status` and `check` show it.
+- `warden allow`: ordering, `y`/`n` handling, the config diff, atomic write, no wildcards added,
+  nothing changed without a terminal.
+- Live tests (opt-in, like the reference build): build with each runtime and run `python3 -V`,
+  `uv --version`, `node -v`, `pnpm -v`, `go version`, `cargo -V` as the user's UID with Warden's
+  hardening; `up` with a declared port and a server in the controller, reached from the host on
+  `127.0.0.1` and not on the host's other addresses.
+
+## Open questions
+
+1. **`FROM` an image ID under BuildKit.** Does the default `docker` driver resolve
+   `FROM sha256:<ID>` locally? If not: build both in one multi-stage Dockerfile (the reference
+   Dockerfile unchanged as its first stages), which gives up the separate second layer. Needs a
+   real-host prototype first.
+2. **Rust without its installer script.** The standalone archive installs through its own
+   `install.sh`, which the image contract forbids. Copy the archive's component directories
+   (`rustc`, `cargo`, `rust-std-<target>`) into `/opt/rust` instead, or allow that one script
+   from a checked archive?
+3. **uv settings.** Which uv environment variables keep it from downloading Pythons at run time
+   while still finding the one in `/opt/uv/python` (`UV_PYTHON_DOWNLOADS=manual` and a fixed
+   `UV_PYTHON_INSTALL_DIR`), to be confirmed against the pinned uv version.
+4. **Changing runtimes later.** Is re-running the guided `init` enough, or should there be a
+   `warden image` command that rebuilds with a new selection and updates `controller.image`?
+5. **Image size.** All four runtimes add roughly 1.5–2 GB. Acceptable, or warn above a size?
+6. **Port binding.** Is `127.0.0.1`-only right for every user, or will some need `0.0.0.0` (with a
+   loud warning)? This spec says never.
+7. **Learning mode limit.** Should a learning run end by itself after some time (for example 8
+   hours), or only when the user runs `up` or `down`? This spec says only by the user.
