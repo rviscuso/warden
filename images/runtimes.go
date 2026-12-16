@@ -16,7 +16,7 @@ type Runtime struct {
 	Name     string   // stage name and record entry: python, node, ...
 	Title    string   // Python, Node.js, ...
 	Versions string   // what gets installed, for the question: "uv 0.13.15, Python 3.15.3"
-	Requires string   // another runtime this one needs (pnpm needs node), or ""
+	Requires string   // another runtime this one needs (none does today), or ""
 	Registry string   // the package registry's name, for the question
 	Hosts    []string // the registry's hosts, offered for egress.allow
 	fragment []byte

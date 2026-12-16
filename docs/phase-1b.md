@@ -6,7 +6,7 @@ ambiguous or looks wrong, stop and ask; don't guess.
 
 Three features:
 
-1. **Runtimes.** The guided `init` can add language runtimes (Python, Node.js with pnpm, Go, Rust)
+1. **Runtimes.** The guided `init` can add language runtimes (Python, Node.js, Go, Rust)
    to the controller image it builds, so the agent can run, build and test projects in those
    languages inside its sandbox (`DESIGN.md` §9: "Ordinary builds and tests run inside the agent's
    own sandbox").
@@ -20,7 +20,8 @@ Decided in review (2026-12-16):
 | Decision | Choice |
 |---|---|
 | Runtime sources | Official releases, pinned by version and SHA-256 in the Dockerfile; Python through uv, Rust through rustup |
-| Runtimes offered | Python, Node.js, Go, Rust; pnpm as an add-on to Node.js |
+| Runtimes offered | Python, Node.js, Go, Rust |
+| pnpm | Not in the image. pnpm 12 on npm is a launcher whose install script fetches the real binary, so an offline install from a checked file fails. The agent runs `npm install -g pnpm` when a project needs it (npm registry allowed) |
 | Package registries | Offered per runtime as a separate `y/N`, default no |
 | Build | One Dockerfile: the reference Dockerfile unchanged (its final stage named), then the runtime steps. A second build `FROM` the reference image ID doesn't work under BuildKit (tested on a real host) |
 | Next.js | Not a runtime: it is a project dependency. Node.js and the npm registry are enough |
@@ -47,7 +48,6 @@ each follows.
 |---|---|---|---|
 | Python | `uv` release binary (GitHub, astral-sh/uv), then `uv python install <exact version>` (python-build-standalone, checked by uv against the checksums built into that uv version) | `/opt/uv`, Pythons in `/opt/uv/python` | `uv`, `uvx`, `python`, `python3` |
 | Node.js | nodejs.org official `linux-x64` / `linux-arm64` archive, current LTS line | `/opt/node` | `node`, `npm`, `npx` |
-| pnpm (only with Node.js) | the npm package archive `registry.npmjs.org/pnpm/-/pnpm-<version>.tgz`, installed from the checked local file with `npm install -g --offline` | `/opt/node` | `pnpm`, `pnpx` |
 | Go | go.dev official archive, newest release | `/opt/go` | `go`, `gofmt` |
 | Rust | rustup, the Rust project's recommended installer: the `rustup-init` binary from `static.rust-lang.org/rustup/archive/<version>/<target>/rustup-init`, then `rustup-init -y --no-modify-path --profile minimal --component rustfmt,clippy --default-toolchain <exact version>` | `/opt/rust` (`RUSTUP_HOME=/opt/rust/rustup`, `CARGO_HOME=/opt/rust/cargo` during the build) | `rustc`, `cargo`, `rustfmt`, `cargo-clippy`, `rustup` |
 
@@ -90,14 +90,15 @@ Rules (each checked by the contract test):
       `/opt/uv/python` one, and `uv python install 3.12` fails without a download.
   - Node.js: `NEXT_TELEMETRY_DISABLED=1`, `NPM_CONFIG_UPDATE_NOTIFIER=false`,
     `NPM_CONFIG_PREFIX=/home/agent/.npm-global` (global installs go to the agent home, since
-    `/opt` is read-only to the agent).
+    `/opt` is read-only to the agent), and `/home/agent/.npm-global/bin` at the end of `PATH`, so a
+    global install such as `npm install -g pnpm` runs but can't shadow the image's own tools.
   - Go: `GOTOOLCHAIN=local` (never downloads another toolchain), `GOTELEMETRY=off`.
   - Rust: `RUSTUP_HOME=/opt/rust/rustup` (the installed toolchain, read-only),
     `CARGO_HOME=/home/agent/.cargo` (cargo's registry cache and `cargo install` output, writable),
     `/opt/rust/cargo/bin` on `PATH` (the tools installed at build time), and
     `RUSTUP_AUTO_INSTALL=0` (a project's `rust-toolchain.toml` naming another version fails clearly
     instead of starting a download). The live test confirms that the pinned rustup honors it.
-- Caches and package stores go to the agent home (`~/.cache/uv`, `~/.npm`, pnpm's store, `~/go`,
+- Caches and package stores go to the agent home (`~/.cache/uv`, `~/.npm`, `~/go`,
   `~/.cargo`), which persists between runs. The workspace stays only the repository.
 - No size warning: all four runtimes add roughly 1.5–2 GB, and the summary line before
   `Build it now?` lists what will be installed.
@@ -140,8 +141,8 @@ USER 65534:65534
 
 The controller image question (`docs/phase-1.md`, step 6) changes only on `build`:
 
-1. For each runtime, in catalog order: `Add Python (uv, Python 3.x.y)? [y/N]`, then Node.js, then,
-   only if Node.js was chosen, `Add pnpm <version>? [y/N]`, then Go, then Rust. Each line names the
+1. For each runtime, in catalog order: `Add Python (uv, Python 3.x.y)? [y/N]`, then Node.js, then Go,
+   then Rust. Each line names the
    exact version that would be installed.
 2. For each chosen runtime, a separate question naming the exact hosts:
    `Allow the Python package index (pypi.org, files.pythonhosted.org)? [y/N]`. On `y` those hosts
@@ -150,7 +151,7 @@ The controller image question (`docs/phase-1.md`, step 6) changes only on `build
    | Runtime | Hosts |
    |---|---|
    | Python | `pypi.org`, `files.pythonhosted.org` |
-   | Node.js (and pnpm) | `registry.npmjs.org` |
+   | Node.js | `registry.npmjs.org` |
    | Go | `proxy.golang.org`, `sum.golang.org` |
    | Rust | `index.crates.io`, `static.crates.io` |
 
@@ -333,7 +334,7 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
 ## Tests
 
 - Contract test (`images/images_test.go`) over every fragment and every combination of runtimes
-  (Python, Node.js, Node.js+pnpm, Go, Rust: 24 combinations): every rule above; every download
+  (Python, Node.js, Go, Rust: 16 combinations): every rule above; every download
   pinned with a literal checksum per architecture; the fixed order; the reference part byte-identical to the embedded reference Dockerfile.
 - Guided `init`: each question, the registry hosts added only on `y`, the record and its reuse
   rules, the reference Dockerfile alone when nothing is chosen.
@@ -352,7 +353,7 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
 - `warden allow`: ordering, `y`/`n` handling, the config diff, atomic write, no wildcards added,
   nothing changed without a terminal.
 - Live tests (opt-in, like the reference build): build with each runtime and run `python3 -V`,
-  `uv --version`, `node -v`, `pnpm -v`, `go version`, `cargo -V`, `rustfmt -V` as the user's UID
+  `uv --version`, `node -v`, `go version`, `cargo -V`, `rustfmt -V` as the user's UID
   with Warden's hardening; `uv python find` and a failing `uv python install`, and a failing
   toolchain auto-install in a project with `rust-toolchain.toml`, with no download attempted; `up` with a declared port and a server in the controller, reached from the host on
   `127.0.0.1` and not on the host's other addresses.

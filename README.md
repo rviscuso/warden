@@ -18,7 +18,7 @@ Written in Go with no third-party dependencies.
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | `init` / `check` (prerequisites + canary isolation checks), egress proxy with domain allowlist, controller `up` / `down` / `status` / `logs` | In progress |
-| 1b | Runtimes in the controller image (Python, Node.js, pnpm, Go, Rust), declared ports on `127.0.0.1`, egress learning mode | In progress |
+| 1b | Runtimes in the controller image (Python, Node.js, Go, Rust), declared ports on `127.0.0.1`, egress learning mode | In progress |
 | 2 | Direct push with a machine-account token | Not started |
 | 3 | Services: MCP servers and apps, declared ports, per-service egress | Not started |
 | 4 | Approved actions that need secrets, extra egress or another image | Not started |
