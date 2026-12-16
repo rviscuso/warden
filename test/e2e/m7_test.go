@@ -165,7 +165,7 @@ func TestGuidedInit(t *testing.T) {
 	answers := []string{ws, "y", "github.com", "", "", "", "", ""}
 	if build {
 		before = imageIDs(t)
-		answers = append(answers, "build", "y", "y")
+		answers = append(answers, "build", "n", "y", "y") // no runtimes: the reference image alone
 	} else {
 		answers = append(answers, image, "y")
 	}

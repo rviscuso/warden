@@ -34,6 +34,12 @@ GO_IMAGE=${GO_IMAGE:-$GO_IMAGE_PINNED}
 WARDEN_E2E_BUILD=${WARDEN_E2E_BUILD:-}
 [[ -z $WARDEN_E2E_BUILD || $WARDEN_E2E_BUILD == 1 ]] || die "WARDEN_E2E_BUILD must be 1 or unset"
 
+# Optional: WARDEN_E2E_RUNTIMES=python (a comma-separated list, or all) builds the
+# controller image with those runtimes through the guided init and runs each tool
+# under the hardening (takes minutes and network; the image is removed afterwards).
+WARDEN_E2E_RUNTIMES=${WARDEN_E2E_RUNTIMES:-}
+[[ $WARDEN_E2E_RUNTIMES =~ ^(all|[a-z]+(,[a-z]+)*)?$ ]] || die "WARDEN_E2E_RUNTIMES must be all or a comma-separated list such as python,go"
+
 # Optional: the controller image you built (images/controller), by image ID or digest,
 # for TestControllerImage. Without it that test reports SKIP. Never built or pulled here.
 CONTROLLER_IMAGE=${CONTROLLER_IMAGE:-}
@@ -98,6 +104,7 @@ echo "e2e: Go image $GO_IMAGE"
 echo "e2e: runtime image $RUNTIME_IMAGE"
 echo "e2e: controller image ${CONTROLLER_IMAGE:-none (TestControllerImage will SKIP)}"
 if [[ -n $WARDEN_E2E_BUILD ]]; then echo "e2e: reference build on"; else echo "e2e: reference build off (WARDEN_E2E_BUILD=1 to test it)"; fi
+echo "e2e: runtimes ${WARDEN_E2E_RUNTIMES:-off (WARDEN_E2E_RUNTIMES=all to test them)}"
 
 # One container per step, argv only. The source is read-only.
 in_go() {
@@ -138,6 +145,7 @@ env \
 	WARDEN_E2E_GO_IMAGE="$GO_IMAGE" \
 	WARDEN_E2E_CONTROLLER_IMAGE="$CONTROLLER_IMAGE" \
 	WARDEN_E2E_BUILD="$WARDEN_E2E_BUILD" \
+	WARDEN_E2E_RUNTIMES="$WARDEN_E2E_RUNTIMES" \
 	WARDEN_E2E_CONTAINERS="$ROOT/containers" \
 	WARDEN_E2E_SOCKET="$SOCKET" \
 	WARDEN_E2E_WORKSPACE="$ROOT/ws" \

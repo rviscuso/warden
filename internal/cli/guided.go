@@ -141,7 +141,7 @@ func (g *guide) run() error {
 	if err := g.runtimeImage(); err != nil {
 		return err
 	}
-	image, err := g.controllerImage()
+	image, allow, err := g.controllerImage(allow)
 	if err != nil {
 		return err
 	}
@@ -429,27 +429,32 @@ func (g *guide) runtimeImage() error {
 }
 
 // controllerImage returns the controller image ID: one the user gives
-// (local, contract-checked), or the reference image, reused or built.
-func (g *guide) controllerImage() (string, error) {
+// (local, contract-checked), or the reference image, reused or built. It
+// returns allow with the package registries the user accepted for the
+// image's runtimes added.
+func (g *guide) controllerImage(allow []string) (string, []string, error) {
 	def := "build"
 	rec, err := refimage.Reusable(g.ctx, g.r, g.dirs.State, g.e.goarch)
 	if rec != nil {
 		def = rec.ImageID
+		if len(rec.Runtimes) > 0 {
+			g.say("The last build (the default) has %s.", runtimeTitles(rec.Runtimes))
+		}
 	} else if err != nil {
 		g.say("  (the last reference build can't be reused: %v)", err)
 	}
 	for {
 		ans, err := g.ask(`Controller image ID, or "build"`, def)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if ans == "build" {
-			id, err := g.build()
+			id, withRegistries, err := g.build(allow)
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			if id != "" {
-				return id, nil
+				return id, withRegistries, nil
 			}
 			continue
 		}
@@ -467,60 +472,87 @@ func (g *guide) controllerImage() (string, error) {
 			continue
 		}
 		g.say("  ✓ controller image %s", id)
-		return id, nil
+		if rec != nil && id == rec.ImageID { // the recorded build: its runtimes are known
+			allow, err = g.registries(rec.Runtimes, allow)
+			if err != nil {
+				return "", nil, err
+			}
+		}
+		return id, allow, nil
 	}
 }
 
-// build builds the reference image on "y". It returns "" (and no error)
-// when the user should be asked again.
-func (g *guide) build() (string, error) {
+// build asks which runtimes to add and which of their package registries
+// to allow, then builds the reference image with them on "y". It returns
+// the image ID and allow with the accepted registries added, or "" (and no
+// error) when the user should be asked again: then no registry is added.
+func (g *guide) build(allow []string) (string, []string, error) {
 	ref, err := images.Describe(images.ControllerDockerfile)
 	if err != nil {
-		return "", fmt.Errorf("the embedded Dockerfile: %w", err)
+		return "", nil, fmt.Errorf("the embedded Dockerfile: %w", err)
 	}
 	b, err := refimage.Prepare(g.dirs.State, g.e.getuid(), g.e.rand)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer b.Remove()
 	// Every buildx call uses the build's own Docker config, removed with it.
 	br, err := b.Runner(g.r, g.e.getuid())
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !refimage.BuildxAvailable(g.ctx, br) {
 		g.refuse("%s", refimage.BuildxHint)
-		return "", nil
+		return "", nil, nil
 	}
-	if err := b.SetDockerfile(images.ControllerDockerfile); err != nil {
-		return "", err
+	runtimes, err := g.runtimes()
+	if err != nil {
+		return "", nil, err
+	}
+	withRegistries, err := g.registries(runtimes, slices.Clone(allow))
+	if err != nil {
+		return "", nil, err
+	}
+	dockerfile, err := images.Dockerfile(runtimes)
+	if err != nil {
+		return "", nil, err
+	}
+	sum, err := images.DockerfileSHA256For(runtimes)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := b.SetDockerfile(dockerfile); err != nil {
+		return "", nil, err
 	}
 	g.say("Reference image: %s.", ref)
+	if len(runtimes) > 0 {
+		g.say("Runtimes: %s.", runtimeVersions(runtimes))
+	}
 	g.say("    docker %s", strings.Join(b.Args(), " "))
 	ok, err := g.yes("Build it now?")
 	if err != nil || !ok {
-		return "", err
+		return "", nil, err
 	}
 	s, ok := br.(docker.Streamer)
 	if !ok {
-		return "", errors.New("the Docker runner cannot stream output")
+		return "", nil, errors.New("the Docker runner cannot stream output")
 	}
 	g.say("  building… (a few minutes; output follows)")
 	id, err := b.Run(g.ctx, s, g.e.stderr)
 	if err != nil {
 		g.refuse("%v", err)
-		return "", nil
+		return "", nil, nil
 	}
 	got, err := refimage.Check(g.ctx, g.r, id, g.e.goarch)
 	if err != nil || got != id {
 		g.refuse("the built image %s %v", id, err)
-		return "", nil
+		return "", nil, nil
 	}
-	if err := refimage.SaveRecord(g.dirs.State, refimage.Record{ImageID: id, DockerfileSHA256: images.DockerfileSHA256(), Runtimes: []string{}, BuiltAt: g.e.now().UTC()}); err != nil {
-		return "", err
+	if err := refimage.SaveRecord(g.dirs.State, refimage.Record{ImageID: id, DockerfileSHA256: sum, Runtimes: runtimes, BuiltAt: g.e.now().UTC()}); err != nil {
+		return "", nil, err
 	}
 	g.say("  ✓ built %s", id)
-	return id, nil
+	return id, withRegistries, nil
 }
 
 // review shows the config and writes exactly those bytes on "y".
@@ -586,4 +618,86 @@ func firstNonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// runtimes asks y/N for each runtime in catalog order, skipping one whose
+// requirement wasn't chosen (pnpm without Node.js). Never nil: none chosen
+// is recorded as [].
+func (g *guide) runtimes() ([]string, error) {
+	chosen := []string{}
+	for _, r := range images.Catalog {
+		if r.Requires != "" && !slices.Contains(chosen, r.Requires) {
+			continue
+		}
+		ok, err := g.yes(fmt.Sprintf("Add %s (%s)?", r.Title, r.Versions))
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			chosen = append(chosen, r.Name)
+		}
+	}
+	return chosen, nil
+}
+
+// registries offers each chosen runtime's package registry, once per set
+// of hosts (Node.js and pnpm share npm's), and returns allow with the
+// accepted hosts added. Without them the agent can run code but not
+// install packages.
+func (g *guide) registries(runtimes []string, allow []string) ([]string, error) {
+	offered := map[string]bool{}
+	for _, n := range runtimes {
+		r, ok := images.Lookup(n)
+		if !ok {
+			return nil, fmt.Errorf("unknown runtime %q", n)
+		}
+		key := strings.Join(r.Hosts, " ")
+		if offered[key] || !slices.ContainsFunc(r.Hosts, func(h string) bool { return !slices.Contains(allow, h) }) {
+			continue // asked already, or every host is already allowed
+		}
+		offered[key] = true
+		ok, err := g.yes(fmt.Sprintf("Allow %s (%s)?", r.Registry, strings.Join(r.Hosts, ", ")))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		for _, h := range r.Hosts {
+			if !slices.Contains(allow, h) {
+				allow = append(allow, h)
+			}
+		}
+	}
+	return allow, nil
+}
+
+// runtimeTitles is "Python and Node.js" for the question about a recorded
+// build.
+func runtimeTitles(names []string) string {
+	var t []string
+	for _, n := range names {
+		if r, ok := images.Lookup(n); ok {
+			t = append(t, r.Title)
+		}
+	}
+	switch len(t) {
+	case 0:
+		return "no runtimes"
+	case 1:
+		return t[0]
+	}
+	return strings.Join(t[:len(t)-1], ", ") + " and " + t[len(t)-1]
+}
+
+// runtimeVersions is the summary before a build: "Python (uv 0.13.15,
+// Python 3.15.3); Go (Go 1.27.5)".
+func runtimeVersions(names []string) string {
+	var t []string
+	for _, n := range names {
+		if r, ok := images.Lookup(n); ok {
+			t = append(t, r.Title+" ("+r.Versions+")")
+		}
+	}
+	return strings.Join(t, "; ")
 }
