@@ -30,6 +30,7 @@ Decided in review (2026-12-16):
 | Changing runtimes later | Run the guided `init` again; no separate command |
 | Image size | No warning |
 | Port binding | `127.0.0.1` only, for every user |
+| Port URLs | Printed as `http://warden.localhost:<host_port>`, so the agent's page doesn't share `localhost` cookies, with a reminder that the page runs outside the sandbox |
 | Learning mode end | Only `warden down`; no time limit |
 | Spec | This file, separate from `docs/phase-1.md` |
 
@@ -188,7 +189,37 @@ This matters more once users build their own images.
 - There is no field for the host address: every port is bound to **`127.0.0.1` only**. To reach it
   from another machine, the user forwards it, for example `ssh -L 3000:127.0.0.1:3000 <server>`.
   Binding other addresses would expose whatever the agent runs to the network.
-- Ports are inbound only: they don't change egress.
+- Inside the sandbox, ports are inbound only: they give the agent no new way out.
+
+### Opening the agent's page is not sandboxed
+
+A page the agent serves is code the agent wrote, and a browser that opens it runs that code with
+the browser's network access, not the sandbox's. Three consequences:
+
+1. **Egress around the allowlist.** The page can send anything it was given, such as workspace
+   content, to any website. That traffic leaves from the browser; the proxy never sees it.
+2. **Shared `localhost` cookies.** Cookies are scoped by host name, not port: a page on
+   `http://localhost:<port>` can read and set the cookies of every other app the user runs on
+   `localhost`. It can also send requests to other local ports.
+3. **The user's networks.** The page can send requests to anything the browser can reach: other
+   devices on the LAN or on a VPN such as a tailnet. The browser hides most responses, but the
+   requests arrive.
+
+What Warden does:
+
+- It prints every port URL as `http://warden.localhost:<host_port>`, never `localhost` or
+  `127.0.0.1`. Chrome and Firefox send every `*.localhost` name to the local machine with no DNS
+  or `/etc/hosts` entry (RFC 6761), and it is a separate site from `localhost`, so the page gets
+  its own cookies and can't read those of other local apps (point 2). The same URL works through
+  `ssh -L <host_port>:127.0.0.1:<host_port> <server>`, because the browser's machine resolves it.
+  Safari may not resolve `*.localhost`; the README gives the one-line `/etc/hosts` entry.
+- Under the URLs, `up` and `status` print one line: "These pages run the agent's code in your
+  browser, outside the sandbox. Open them in a separate browser profile."
+- The README explains points 1–3 and the advice: a separate browser profile (it is the only
+  thing that covers all three), no sensitive services on `localhost` on the viewing machine, and
+  for remote access `ssh -L` rather than `tailscale serve` (shared with the tailnet) and never
+  `tailscale funnel` (public).
+- Points 1 and 3 can't be fixed from the host side; Warden doesn't claim to.
 
 ### How a port reaches the controller
 
@@ -213,7 +244,9 @@ host 127.0.0.1:<host_port> ──published──▶ warden-proxy :<port> ──s
   `localhost`: Next.js `next dev` does by default; Vite needs `--host`. The README says so.
 - `up` shows the published ports in the compose file and its diff, so adding a port needs the
   same `y` as any other change. After start, `up` and `status` print each port as
-  `http://127.0.0.1:<host_port>` (the URL is printed, never opened).
+  `http://warden.localhost:<host_port>` with the reminder line above (the URL is printed, never
+  opened). Dev servers that check the `Host` header accept `*.localhost` by default (Vite does);
+  the README says how to allow it for one that doesn't.
 
 ### Checks
 
@@ -302,6 +335,8 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
   rules, the reference Dockerfile alone when nothing is chosen.
 - Config: each `ports` rule has a failing test.
 - Compose: published ports only on the proxy, only `127.0.0.1`, exactly the declared ones.
+- `up` and `status` print each port as `http://warden.localhost:<host_port>`, followed by the
+  reminder line.
 - `warden proxy --forward`: splices, logs, refuses an undeclared target.
 - Proxy `--learn`: an unlisted public host is allowed and logged as learned; private addresses,
   IP literals and other ports are still refused.
@@ -319,5 +354,6 @@ warden allow     list learned and recently denied hosts, and ask y/N for each
 
 None left. Resolved in review (2026-12-16): `FROM` an image ID doesn't work under BuildKit, so one
 combined Dockerfile (see Build); Rust through rustup; the uv settings above; changing runtimes by
-running the guided `init` again; no size warning; `127.0.0.1` only; learning mode ends only with
-`warden down`.
+running the guided `init` again; no size warning; `127.0.0.1` only; port URLs on
+`warden.localhost` with a reminder that the page runs outside the sandbox; learning mode ends only
+with `warden down`.
