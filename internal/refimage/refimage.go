@@ -138,10 +138,10 @@ type Build struct {
 	dir string
 }
 
-// Prepare makes <state>/build/<random>/context/Dockerfile from the embedded
-// Dockerfile, and an empty <state>/build/<random>/docker-config for the
-// build's docker calls (directories 0700, file 0600). rnd nil means
-// crypto/rand.
+// Prepare makes a fresh <state>/build/<random>/ with an empty context/
+// and an empty docker-config/ for the build's docker calls (directories
+// 0700). SetDockerfile then writes the only file in the context. rnd nil
+// means crypto/rand.
 func Prepare(stateDir string, uid int, rnd io.Reader) (*Build, error) {
 	if rnd == nil {
 		rnd = rand.Reader
@@ -168,19 +168,30 @@ func Prepare(stateDir string, uid int, rnd io.Reader) (*Build, error) {
 			return nil, fmt.Errorf("build: %w", err)
 		}
 	}
-	f, err := os.OpenFile(filepath.Join(bd.Context(), "Dockerfile"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		_, err = f.Write(images.ControllerDockerfile)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-	}
-	if err != nil {
-		bd.Remove()
-		return nil, fmt.Errorf("build: %w", err)
-	}
 	return bd, nil
 }
+
+// SetDockerfile writes context/Dockerfile (0600), once: dockerfile is one
+// Warden generated from what is compiled into it (images.Dockerfile).
+func (b *Build) SetDockerfile(dockerfile []byte) error {
+	if len(dockerfile) == 0 {
+		return errors.New("build: empty Dockerfile")
+	}
+	f, err := os.OpenFile(b.dockerfile(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("build: %w", err)
+	}
+	_, err = f.Write(dockerfile)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("build: %w", err)
+	}
+	return nil
+}
+
+func (b *Build) dockerfile() string { return filepath.Join(b.Context(), "Dockerfile") }
 
 // Context is the build context directory.
 func (b *Build) Context() string { return filepath.Join(b.dir, "context") }
@@ -217,6 +228,9 @@ func (b *Build) Remove() error { return os.RemoveAll(b.dir) }
 // arrives, through termsafe: it includes text from the build's RUN steps,
 // which is untrusted (DESIGN.md, section 2).
 func (b *Build) Run(ctx context.Context, r docker.Streamer, w io.Writer) (string, error) {
+	if fi, err := os.Stat(b.dockerfile()); err != nil || !fi.Mode().IsRegular() {
+		return "", errors.New("build: no Dockerfile in the context (SetDockerfile first)")
+	}
 	ctx, cancel := context.WithTimeout(ctx, BuildTimeout)
 	defer cancel()
 	safe := &termsafe.Writer{W: w}
@@ -239,10 +253,12 @@ func (b *Build) Run(ctx context.Context, r docker.Streamer, w io.Writer) (string
 	return s, nil
 }
 
-// Record is <state>/reference-image.json: the last reference build.
+// Record is <state>/reference-image.json: the last reference build, with
+// the runtimes it added (none: the reference image alone).
 type Record struct {
 	ImageID          string    `json:"image_id"`
 	DockerfileSHA256 string    `json:"dockerfile_sha256"`
+	Runtimes         []string  `json:"runtimes"`
 	BuiltAt          time.Time `json:"built_at"`
 }
 
@@ -266,6 +282,9 @@ func LoadRecord(stateDir string) (*Record, error) {
 	}
 	if !imageID.MatchString(rec.ImageID) {
 		return nil, fmt.Errorf("%s: image_id %q is not sha256:<64 hex>", RecordFile(stateDir), rec.ImageID)
+	}
+	if err := images.CheckSelection(rec.Runtimes); err != nil {
+		return nil, fmt.Errorf("%s: %w", RecordFile(stateDir), err)
 	}
 	return &rec, nil
 }
@@ -300,14 +319,18 @@ func SaveRecord(stateDir string, rec Record) error {
 
 // Reusable returns the recorded build if it may be offered as
 // the default: the record exists and is readable, it was built from the
-// Dockerfile in this binary, and the image is still local and passes the
+// Dockerfile this binary generates for the runtimes it records, and the image is still local and passes the
 // contract. Otherwise nil, with the reason (nil, nil if there is no record).
 func Reusable(ctx context.Context, r docker.Runner, stateDir, goarch string) (*Record, error) {
 	rec, err := LoadRecord(stateDir)
 	if err != nil || rec == nil {
 		return nil, err
 	}
-	if rec.DockerfileSHA256 != images.DockerfileSHA256() {
+	want, err := images.DockerfileSHA256For(rec.Runtimes)
+	if err != nil {
+		return nil, err
+	}
+	if rec.DockerfileSHA256 != want {
 		return nil, errors.New("the recorded build is from another Dockerfile")
 	}
 	id, err := Check(ctx, r, rec.ImageID, goarch)
