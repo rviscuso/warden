@@ -660,3 +660,62 @@ func TestProductionTypesSatisfyInterfaces(t *testing.T) {
 	var _ Resolver = net.DefaultResolver
 	var _ Dialer = &net.Dialer{}
 }
+
+// TestAllowAll: open egress lifts only the allowlist check. An unlisted
+// public host is tunneled and logged with AllowAllReason; an allowlisted
+// one is logged as before; ports, IP literals and non-public addresses are still refused.
+func TestAllowAll(t *testing.T) {
+	h := newHarness(t, func(p *Proxy) { p.allowAll = true })
+	h.res.answers["open.example.com"] = []netip.Addr{publicV4}
+	h.res.answers["inside.example.com"] = []netip.Addr{netip.MustParseAddr("10.0.0.5")}
+
+	var id uint64
+	for _, c := range []struct{ target, reason string }{
+		{"open.example.com:443", AllowAllReason},
+		{"api.anthropic.com:443", "allowlist: api.anthropic.com"},
+	} {
+		id++
+		resp, conn, _ := h.connect(c.target, "")
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: status %d", c.target, resp.StatusCode)
+		}
+		conn.Close()
+		if ev := h.waitEvent("open", id); ev.Decision != "allow" || ev.Reason != c.reason {
+			t.Errorf("%s: open line %+v, want reason %q", c.target, ev, c.reason)
+		}
+	}
+	for _, c := range []struct{ target, reason string }{
+		{"open.example.com:22", "port not allowed"},
+		{"1.1.1.1:443", "ip literal"},
+		{"inside.example.com:443", "non-public address"},
+	} {
+		id++
+		resp, conn, _ := h.connect(c.target, "")
+		conn.Close()
+		if resp.StatusCode != 403 {
+			t.Errorf("%s: status %d, want 403", c.target, resp.StatusCode)
+		}
+		if ev := h.waitEvent("deny", id); !strings.Contains(ev.Reason, c.reason) {
+			t.Errorf("%s: deny line %+v, want %q", c.target, ev, c.reason)
+		}
+	}
+	ms, _ := h.lines()
+	if ms[0]["allow_all"] != true {
+		t.Errorf("start line %v: want allow_all true", ms[0])
+	}
+}
+
+// Without --allow-all the start line doesn't mention it, and an unlisted
+// host is refused (the default the flag must not change).
+func TestNoAllowAllByDefault(t *testing.T) {
+	h := newHarness(t, nil)
+	h.res.answers["open.example.com"] = []netip.Addr{publicV4}
+	resp, conn, _ := h.connect("open.example.com:443", "")
+	conn.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if ms, _ := h.lines(); ms[0]["allow_all"] != nil {
+		t.Errorf("start line %v", ms[0])
+	}
+}

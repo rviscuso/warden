@@ -23,6 +23,7 @@ func defineProxy(fs *flag.FlagSet) func(*env, []string) int {
 	var allow allowFlag
 	fs.Var(&allow, "allow", "allowed `host`name; repeat for each; a leading dot also allows subdomains")
 	ports := fs.String("ports", "443", "comma-separated destination `ports`")
+	allowAll := fs.Bool("allow-all", false, "open egress: also allow public hosts not on the allowlist (ports, IP literals and non-public addresses stay refused)")
 	var forwardArgs allowFlag
 	fs.Var(&forwardArgs, "forward", "declared `port` to forward: <listen port>=<container>:<port>; repeat for each")
 	return func(e *env, pos []string) int {
@@ -57,6 +58,7 @@ func defineProxy(fs *flag.FlagSet) func(*env, []string) int {
 			Allow:    allow,
 			Ports:    ps,
 			Forwards: forwards,
+			AllowAll: *allowAll,
 			Resolver: e.resolver,
 			Dialer:   e.dialer,
 			Log:      e.stdout,

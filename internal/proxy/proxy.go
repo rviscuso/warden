@@ -49,6 +49,10 @@ type Config struct {
 	Dialer   Dialer
 	Log      io.Writer // JSON lines: start, open, close, deny
 	Forwards []Forward // declared ports, served with ServeForward; for the start line
+	// AllowAll lifts the allowlist check only (docs/phase-1b.md, "Open
+	// egress"): a host not on it is allowed and logged with AllowAllReason.
+	// The port, IP-literal and address rules still apply.
+	AllowAll bool
 	ErrorLog io.Writer // net/http's own errors
 	Now      func() time.Time
 }
@@ -59,6 +63,7 @@ type Proxy struct {
 	ports    []int
 	portSet  map[int]bool
 	forwards []string
+	allowAll bool
 	resolver Resolver
 	dialer   Dialer
 	log      *logger
@@ -112,6 +117,7 @@ func New(cfg Config) (*Proxy, error) {
 	stop, cancel := context.WithCancel(context.Background())
 	return &Proxy{
 		forwards:       forwards,
+		allowAll:       cfg.AllowAll,
 		allow:          allow,
 		ports:          append([]int(nil), cfg.Ports...),
 		portSet:        portSet,
@@ -152,6 +158,7 @@ func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
 		Allow:    p.allow.Entries(),
 		Ports:    p.ports,
 		Forwards: p.forwards,
+		AllowAll: p.allowAll,
 	}); err != nil {
 		ln.Close()
 		return fmt.Errorf("writing the start log line: %w", err)
@@ -237,9 +244,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entry, ok := p.allow.match(host)
+	why := "allowlist: " + entry
 	if !ok {
-		deny(http.StatusForbidden, "deny", "host not allowed")
-		return
+		if !p.allowAll {
+			deny(http.StatusForbidden, "deny", "host not allowed")
+			return
+		}
+		why = AllowAllReason
 	}
 
 	select {
@@ -292,7 +303,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// today but documents that it may not, so clear them here too.
 	client.SetDeadline(time.Time{})
 
-	ev.Event, ev.Decision, ev.Reason = "open", "allow", "allowlist: "+entry
+	ev.Event, ev.Decision, ev.Reason = "open", "allow", why
 	if err := p.emit(ev, start); err != nil {
 		// Not logged, not opened.
 		io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
@@ -517,7 +528,12 @@ type startLine struct {
 	Allow    []string `json:"allow"`
 	Ports    []int    `json:"ports"`
 	Forwards []string `json:"forwards,omitempty"`
+	AllowAll bool     `json:"allow_all,omitempty"`
 }
+
+// AllowAllReason is the reason logged for a tunnel to a host that isn't on
+// the allowlist, opened only because egress is open (--allow-all).
+const AllowAllReason = "allow-all: not on the allowlist"
 
 func (p *Proxy) emit(ev *event, start time.Time) error {
 	now := p.now()
