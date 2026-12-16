@@ -153,6 +153,43 @@ func TestGuidedDefaultWorkspaceIsCwd(t *testing.T) {
 	}
 }
 
+// Run from the folder that holds the warden binary, init doesn't offer that
+// folder as the workspace and refuses it when typed: the agent could replace
+// the binary.
+func TestGuidedRefusesTheBinaryFolder(t *testing.T) {
+	h := newHost(t)
+	dist := filepath.Join(h.root, "warden-dist")
+	if err := os.Mkdir(dist, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(h.cn.Executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dist, "warden")
+	if err := os.WriteFile(exe, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.envHook = func(e *env) { e.executable = func() (string, error) { return exe, nil } }
+	h.cwd = dist
+	h.guided("", dist, h.ws, "", "", "", "", "", ctrlID, "y")
+	r := h.run("init")
+	if r.code != 0 {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	if strings.Contains(r.stderr, "["+dist+"]") {
+		t.Errorf("offered the binary's folder as the default:\n%s", r.stderr)
+	}
+	for _, want := range []string{"a workspace is required", "contains the running warden binary " + exe} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, r.stderr)
+		}
+	}
+	if h.readConfig().Controller.Workspace != h.ws {
+		t.Fatal("config lacks the workspace")
+	}
+}
+
 func TestGuidedCreatesWorkspace(t *testing.T) {
 	h := newHost(t)
 	nw := filepath.Join(h.root, "new-repo")
@@ -487,4 +524,17 @@ func TestGuidedBuildStreamsAndFails(t *testing.T) {
 	if h.readConfig().Controller.Image != ctrlID {
 		t.Error("didn't ask again after the failed build")
 	}
+}
+
+// Without the running binary's path, no workspace can be checked against
+// it, so the guided init stops before asking anything.
+func TestGuidedNeedsTheBinaryPath(t *testing.T) {
+	h := newHost(t)
+	h.envHook = func(e *env) { e.executable = func() (string, error) { return "", errors.New("no /proc") } }
+	h.guided(h.ws, "", "", "", "", "", ctrlID, "y")
+	r := h.run("init")
+	if r.code == 0 || !strings.Contains(r.stderr, "warden init: cannot find the running warden binary: no /proc") || strings.Contains(r.stderr, "Workspace") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	h.noConfig()
 }

@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -364,6 +365,26 @@ func TestWorkspaceInvalid(t *testing.T) {
 	h = newHarness(t)
 	h.writeConfig(filepath.Join(h.root, "state"), h.sock) // contains Warden's state dir
 	expect(t, h.run(), "workspace.valid", Fail, "[rule warden-dir]")
+}
+
+// A workspace that holds the running warden binary fails: the agent could
+// replace it. So does a run that can't find the binary.
+func TestWorkspaceHoldsTheWardenBinary(t *testing.T) {
+	h := newHarness(t)
+	data, err := os.ReadFile(h.cn.Executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(h.ws, "warden")
+	if err := os.WriteFile(exe, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.env.Canary.Executable = func() (string, error) { return exe, nil }
+	expect(t, h.run(), "workspace.valid", Fail, "contains the running warden binary "+exe+" [rule warden-binary]")
+
+	h = newHarness(t)
+	h.env.Canary.Executable = func() (string, error) { return "", errors.New("readlink /proc/self/exe: no such file") }
+	expect(t, h.run(), "workspace.valid", Fail, "cannot find the running warden binary: readlink /proc/self/exe: no such file")
 }
 
 func TestHostChecks(t *testing.T) {

@@ -257,16 +257,16 @@ func Up(env Env) error {
 			"a post-start verification failed; its stopped containers are kept as evidence")
 	}
 	env, cfg := s.env, s.cfg
-	ws, err := mounts.ValidateWorkspace(cfg.Controller.Workspace, mounts.Policy{
-		UID: env.UID, Home: env.Home, WardenDirs: []string{env.Dirs.Config, env.Dirs.State, env.Dirs.Share},
-		Socket: cfg.Docker.Socket, SystemDirs: env.SystemDirs,
-	})
-	if err != nil {
-		return fail("point controller.workspace at the repository directory itself, owned by you", "workspace: %v", err)
-	}
 	exe, err := env.Executable()
 	if err != nil {
 		return fmt.Errorf("cannot find the running warden binary: %w", err)
+	}
+	ws, err := mounts.ValidateWorkspace(cfg.Controller.Workspace, mounts.Policy{
+		UID: env.UID, Home: env.Home, WardenDirs: []string{env.Dirs.Config, env.Dirs.State, env.Dirs.Share},
+		Socket: cfg.Docker.Socket, Binary: exe, SystemDirs: env.SystemDirs,
+	})
+	if err != nil {
+		return fail("point controller.workspace at the repository directory itself, owned by you", "workspace: %v", err)
 	}
 	bin, err := wardenbin.Find(exe, env.Dirs.BinDir(), env.UID, env.GOARCH)
 	if err != nil {

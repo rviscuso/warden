@@ -48,6 +48,7 @@ type guide struct {
 	cwd  string
 	ctx  context.Context
 	r    docker.Runner
+	exe  string // the running warden binary: no workspace may contain it
 }
 
 // runGuided asks for the config, writes it on "y", and returns ok. It
@@ -62,7 +63,12 @@ func runGuided(e *env, dirs paths.Dirs, home string) bool {
 	if err != nil {
 		cwd = ""
 	}
-	g := &guide{e: e, in: in, dirs: dirs, home: home, cwd: cwd, ctx: context.Background()}
+	exe, err := e.executable()
+	if err != nil {
+		fmt.Fprintf(e.stderr, "warden init: cannot find the running warden binary: %v\n", err)
+		return false
+	}
+	g := &guide{e: e, in: in, dirs: dirs, home: home, cwd: cwd, ctx: context.Background(), exe: exe}
 	if err := g.run(); err != nil {
 		if errors.Is(err, errNoInput) {
 			fmt.Fprintln(e.stderr, "\nwarden init: no input; nothing written")
@@ -166,7 +172,7 @@ func (g *guide) askValid(label, def string, check func(string) error) (string, e
 func (g *guide) policy() mounts.Policy {
 	return mounts.Policy{
 		UID: g.e.getuid(), Home: g.home, WardenDirs: baseDirs(g.dirs),
-		Socket: g.e.defaultSocket, SystemDirs: g.e.systemDirs,
+		Socket: g.e.defaultSocket, Binary: g.exe, SystemDirs: g.e.systemDirs,
 	}
 }
 
