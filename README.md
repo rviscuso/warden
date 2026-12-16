@@ -60,6 +60,7 @@ as root.
 ./warden up                # shows what it will start and asks y/N
 ./warden status            # shows the containers
 ./warden logs controller   # or proxy; -n N for the last N lines
+./warden attach            # your terminal on Claude Code; detach with Ctrl-P then Ctrl-Q
 ./warden down
 ```
 
@@ -67,6 +68,23 @@ On a terminal, `init` asks for the workspace, extra allowed domains, the Remote 
 resource limits and the controller image. Answer `build` to the image question to build
 Warden's reference image (this needs `docker buildx`). The config goes to
 `~/.config/warden/config.json` and the state to `~/.local/state/warden/`.
+
+### First run: log in to Claude Code
+
+After `up`, Claude Code's session appears in the Claude app and at claude.ai/code under the
+Remote Control name. Warden doesn't print a link to it. On a first run the session isn't there
+yet, because Claude Code is waiting for you to log in:
+
+1. Run `./warden attach`. If the screen is blank, press Enter.
+2. Answer Claude Code's first-run questions. Log in with your Claude account (a claude.ai
+   subscription): Remote Control doesn't work with an API key.
+3. Open the login link in any browser, sign in, and paste the code back.
+4. When Remote Control has started, detach with Ctrl-P then Ctrl-Q. Don't press Ctrl-C: it
+   stops Claude Code.
+
+The login is kept in Warden's agent home, so later runs of `up` skip this. If your terminal
+still misbehaves after you detach (for example, if you used `docker attach` instead of
+`warden attach`), run `reset`.
 
 ## Unit tests
 

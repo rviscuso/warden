@@ -117,6 +117,16 @@ func (f *Fake) Stream(ctx context.Context, args []string, w io.Writer) (int, err
 	return code, err
 }
 
+// Interactive implements docker.Interactive from the same script: the
+// response's Stdout and Stderr are written to stdout and stderr. stdin
+// isn't read: a terminal session has no end to read to.
+func (f *Fake) Interactive(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	o, e, code, err := f.Run(ctx, args, nil)
+	stdout.Write(o)
+	stderr.Write(e)
+	return code, err
+}
+
 // WithConfig implements docker.ConfigScoper. Like the real runner, it
 // requires dir to exist and be empty. Calls through the returned runner
 // share f's script and are recorded in f, with dir in Configs.

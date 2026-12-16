@@ -208,6 +208,12 @@ func commands() []*command {
 			},
 		},
 		{
+			name:    "attach",
+			summary: "Connect your terminal to Claude Code in the controller",
+			detail:  "Attach your terminal to Claude Code in Warden's running controller, for example to log in on a first run. Detach with Ctrl-P then Ctrl-Q: Claude Code keeps running, and Warden switches off the terminal modes Claude Code left on. Ctrl-C stops Claude Code. Needs a terminal.",
+			define:  defineAttach,
+		},
+		{
 			name:    "proxy",
 			args:    "[flags]",
 			summary: "The egress proxy (internal)",
