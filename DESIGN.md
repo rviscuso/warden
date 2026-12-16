@@ -21,7 +21,7 @@ proposal that a human approves before Warden applies it.
 ## 1. Goals
 
 - **Repo-only writes.** The agent's only host-backed write access is its workspace (plus its own session state).
-- **Allowlisted egress.** The sandbox reaches only approved domains, through a proxy that logs every connection. Everything else is denied.
+- **Allowlisted egress.** The sandbox reaches only approved domains, through a proxy that logs every connection. Everything else is denied. The one exception is a learning run the user starts explicitly for one `up` (phase 1b), which still refuses non-public addresses.
 - **No implicit exposure.** No ports, sockets or host paths unless Warden's spec declares them.
 - **One CLI** replaces hand-maintained compose files, firewall scripts and Docker flags.
 - **Safe by construction.** Unsafe container settings can't be expressed in Warden's specs.
@@ -60,7 +60,7 @@ reviewed exactly what will run.
 | Symlinks | A path inside the workspace can point anywhere on the host | Resolve and confine every host path before use |
 | Reviewing a file that then changes | A window between review and use | Copy first, then review the copy, then use the copy |
 | Warden's own source | An agent that can edit Warden can disable it | Warden's source is never mounted into a container Warden manages |
-| Image build context | An agent that can write a Dockerfile Warden builds can write its own container image | Warden builds only its reference controller image, from the Dockerfile compiled into its binary, in a fresh build context holding nothing else. Never from the workspace or a path the user gives. The resulting image ID is pinned in config |
+| Image build context | An agent that can write a Dockerfile Warden builds can write its own container image | Warden builds only its reference controller image and, on request, a layer of runtimes on top of it (phase 1b), from Dockerfiles compiled into its binary, in a fresh build context holding nothing else. Never from the workspace or a path the user gives. The resulting image ID is pinned in config |
 | Container output on the user's terminal | The agent controls what its container prints; a crafted line can carry terminal escape sequences or a lookalike link | URLs taken from container output (the Remote Control URL, the sign-in link) must match a strict pattern and contain no control characters; Warden builds any terminal hyperlink itself from the validated string |
 | Agent credentials | A long-lived token or API key in config or a container's environment is visible to `docker inspect` and easy to leak | The user signs in with Claude Code's own login, in a throwaway sandboxed container. Claude Code keeps the login in the agent home (mode 0600). No token or API key in Warden's config or any container's environment |
 | Container escape (kernel, runc) | On a rootful daemon, an escape is host root | Defence in depth: no capabilities from the first instruction, `no-new-privileges`, seccomp, AppArmor, resource limits, read-only root filesystem |
@@ -109,7 +109,7 @@ user ──▶ warden (CLI, runs as the user) ──argv only──▶ docker CL
 - **Driving Docker.** Warden generates compose files as JSON (valid YAML, no YAML dependency) and runs `docker compose`, passing arguments as argv (never `sh -c`). The approval prompt shows the generated file.
 - **Docker environment hygiene.** Warden ignores `DOCKER_HOST` and `DOCKER_CONTEXT`. It passes the socket recorded at `init` explicitly and uses its own empty `DOCKER_CONFIG`, so no credential helper or CLI plugin from the user's Docker config runs.
 - **Daemon pinning.** `init` records the daemon's socket and ID. Every later command checks the ID and refuses on a mismatch.
-- **Images.** Warden's own containers (canary, proxy) run from one small stock image pinned by a digest in Warden's code (config has no field for it), with the static `warden` binary mounted read-only. Warden pulls only that image, only by that digest, and builds only its reference controller image (section 6); each after showing the exact command and getting a `y`. Without a terminal it never pulls or builds; it prints what to run instead (the `docker pull` command, and `warden init` in a terminal for the build).
+- **Images.** Warden's own containers (canary, proxy) run from one small stock image pinned by a digest in Warden's code (config has no field for it), with the static `warden` binary mounted read-only. Warden pulls only that image, only by that digest, and builds only its reference controller image (section 6) and its optional runtime layer (phase 1b); each after showing the exact command and getting a `y`. Without a terminal it never pulls or builds; it prints what to run instead (the `docker pull` command, and `warden init` in a terminal for the build).
 
 ## 4. Docker modes
 
@@ -208,8 +208,8 @@ runs skip the step until it expires; `warden login` repeats it on demand.
   - Hostnames on the allowlist only; a leading dot allows subdomains. IP literals are refused.
   - Resolves names itself and refuses private, loopback, link-local and other non-public addresses, so an allowed name can't be pointed at the host or a metadata service.
   - Logs every connection when it opens and when it closes, with bytes and duration.
-- **Allowlist** lives in Warden's config. Changing it is a change to the sandbox, so it goes through approval.
-- **Ports**: none by default. Phase 3 adds declared ports, bound to `127.0.0.1` unless stated otherwise.
+- **Allowlist** lives in Warden's config. Changing it is a change to the sandbox, so it goes through approval. `warden up --learn` (phase 1b) lifts only the allowlist check for one run and records the hosts used; `warden allow` offers them for the allowlist one by one. It is never a saved setting.
+- **Ports**: none by default. Phase 1b adds declared controller ports, bound to `127.0.0.1` only and forwarded by the proxy container, so the controller stays on the internal network.
 - **Production** lives on a separate network with no route from the sandbox.
 
 ## 8. Getting work out
@@ -246,8 +246,9 @@ Ordinary builds and tests run inside the agent's own sandbox and don't need this
 | Phase | Scope |
 |---|---|
 | 1 | `init` / `check` (prerequisites + canary), egress proxy with domain allowlist and connection log, `up` / `down` / `status` / `logs` for the controller, guided `init`, and Claude sign-in on `up`. See `docs/phase-1.md` |
+| 1b | Runtimes (Python through uv, Node.js with pnpm, Go, Rust) as an optional layer on the reference image, chosen in the guided `init`; declared controller ports on `127.0.0.1`; egress learning (`up --learn`, `warden allow`). See `docs/phase-1b.md` |
 | 2a | Direct push, core: a `git` section in config; the machine-account token mounted read-only as one fixed file, never an environment variable; a git credential helper and a `gh` wrapper that read it; `github.com` and `api.github.com` on the allowlist; `curl` and `gh` (pinned, checksum-verified) in the reference image; the remote and upstream set up by running git in a throwaway sandboxed container, never on the host |
 | 2b | Direct push, checks: `init` / `check` warn when the token file isn't the user's, isn't mode 0600 or sits in the workspace, when the token has `workflow` scope or more than repository access, and when the default branch doesn't require a pull request and an approval |
-| 3 | Services: MCP servers and app containers on the sandbox network, declared ports, per-service egress |
+| 3 | Services: MCP servers and app containers on the sandbox network, their ports, per-service egress |
 | 4 | Approved actions: `run` for work that needs secrets, extra egress or another image, with execution-path diff and run logs |
 | 5 | `publish`: commits leave as bundles into a user-owned clean clone, pushed on approval |
