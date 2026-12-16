@@ -90,6 +90,7 @@ func (h *host) script(id string) {
 	h.fake.On([]string{"info", "--format", "{{json .}}"}, dockertest.Response{Stdout: `{"ID":"` + id + `","CgroupVersion":"2","SecurityOptions":["name=apparmor","name=seccomp,profile=builtin"]}`})
 	h.fake.On([]string{"version", "--format", "{{json .}}"}, dockertest.Response{Stdout: `{"Server":{"Version":"29.1.3","Components":[{"Name":"runc","Version":"1.4.0"},{"Name":"containerd","Version":"2.2.2"}]}}`})
 	h.fake.On([]string{"ps", "-aq", "--no-trunc"}, dockertest.Response{})
+	h.fake.On(inspectJSONArgs(zeroImage), dockertest.Response{Stdout: goodImage(zeroImage)})
 	h.cn = checkstest.Script(h.t, h.fake, h.root, filepath.Join(h.stateDir(), "canary"), images.RuntimeImage)
 }
 

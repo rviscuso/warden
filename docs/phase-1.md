@@ -56,7 +56,7 @@ Exit codes: 0 success, 1 a check failed or the operation failed, 2 usage error.
    change: it prints the old and new values and asks `Re-pin to the new daemon? [y/N]` (on stderr).
    Anything but `y` keeps the old pin and exits 1. This happens only after every other check passes.
 
-`check` runs the same checks plus `daemon.pin`, read-only: it creates nothing, and fails with
+`check` runs the same checks plus `controller.image` and `daemon.pin`, read-only: it creates nothing, and fails with
 "run warden init" if a directory or the state file is missing. It writes nothing.
 
 `state.json` (0600, written atomically) holds:
@@ -546,6 +546,7 @@ shown in check details and recorded in state; only the engine version can warn.
 | ID | Check | Fail or warn |
 |---|---|---|
 | daemon.reachable | The configured socket answers | fail |
+| controller.image | On `check`/`up` (phase 1b): `controller.image` is local and passes the controller image contract, the same check the guided `init` runs. Not on `init`, whose example config holds a placeholder image | fail |
 | daemon.mode | `SecurityOptions` has no `name=rootless` and no `name=userns` | fail: "not supported in v1" |
 | daemon.cgroup | `CgroupVersion` is `2` | fail |
 | daemon.seccomp | `SecurityOptions` has `name=seccomp` | fail |
@@ -728,7 +729,7 @@ Precisely (decided in the M6 review):
 - **The proxy binary** is `init`'s verified copy, found with `wardenbin.Find`: `up` never installs
   it and fails with "run warden init" if it's missing.
 - **`up` runs every check first, the canary included**, exactly as `check` does, read-only, before
-  anything is shown: config, workspace, host and daemon checks, `daemon.pin`, `host.shared-mounts`
+  anything is shown: config, workspace, host and daemon checks, `controller.image`, `daemon.pin`, `host.shared-mounts`
   (which is what catches a shared folder) and the canary. Any failure stops `up` with the check
   table. No canary result is ever recorded: a record could only say the sandbox was safe when it
   was recorded, and the kernel, AppArmor or the daemon can change before `up`. A canary takes about

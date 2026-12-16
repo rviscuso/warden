@@ -258,6 +258,16 @@ func TestUpChecksThePin(t *testing.T) {
 	}
 }
 
+func TestUpChecksTheControllerImage(t *testing.T) {
+	h := upHost(t)
+	h.fake.On(inspectJSONArgs(zeroImage), dockertest.Response{ExitCode: 1, Stderr: "Error: No such image: " + zeroImage})
+	r := h.run("up")
+	out := r.stdout + r.stderr
+	if r.code != ExitFail || !strings.Contains(out, "controller.image") || !strings.Contains(out, "is not on this machine") || strings.Contains(out, "Apply?") {
+		t.Fatalf("%d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+}
+
 func TestUpRevalidatesWorkspace(t *testing.T) {
 	h := upHost(t)
 	cfgFile := filepath.Join(h.configDir(), "config.json")

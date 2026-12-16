@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/rviscuso/warden/images"
 	"github.com/rviscuso/warden/internal/docker"
 )
 
@@ -114,7 +116,9 @@ func (s sandbox) warden(t *testing.T, stdin string, args ...string) (stdout, std
 }
 
 // initialized runs warden init twice the way a user would: once to get the
-// example config, which is then pointed at the sandbox, once for real.
+// example config, which is then pointed at the sandbox, once for real. Then
+// controller.image is set to a local image that passes the contract, since
+// check and up check it.
 func (s sandbox) initialized(t *testing.T) {
 	t.Helper()
 	example, _, code := s.warden(t, "", "init")
@@ -131,6 +135,7 @@ func (s sandbox) initialized(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("init: exit %d", code)
 	}
+	s.useImage(t, contractImage(t))
 }
 
 // dockerRunner is a sanitized runner for the tests' own docker calls.
@@ -157,6 +162,59 @@ func recordContainer(t *testing.T, id string) {
 	}
 	defer f.Close()
 	if _, err := f.WriteString(id + "\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// contractImage makes a local image that passes the controller image
+// contract and removes it when the test ends: Warden's runtime image
+// (local after init) committed with the contract's user, working
+// directory and environment. check and up check controller.image, so a
+// sandbox can't keep the example's placeholder; nothing here downloads.
+func contractImage(t *testing.T) string {
+	t.Helper()
+	r := dockerRunner(t)
+	ctx := context.Background()
+	name := "warden-e2e-image-" + randomSuffix(t)
+	recordContainer(t, name)
+	run := func(args ...string) string {
+		t.Helper()
+		out, errOut, code, err := r.Run(ctx, args, nil)
+		if err != nil || code != 0 {
+			t.Fatalf("docker %s: exit %d, %v: %s", strings.Join(args, " "), code, err, errOut)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("create", "--name", name, images.RuntimeImage)
+	defer run("rm", "-f", name)
+	id := run("commit",
+		"--change", "USER 65534:65534",
+		"--change", "WORKDIR /workspace",
+		"--change", "ENV HOME=/home/agent",
+		"--change", "ENV DISABLE_AUTOUPDATER=1",
+		name)
+	t.Cleanup(func() {
+		if _, errOut, code, err := r.Run(context.Background(), []string{"rmi", id}, nil); err != nil || code != 0 {
+			t.Errorf("docker rmi %s: exit %d, %v: %s", id, code, err, errOut)
+		}
+	})
+	return id
+}
+
+var configImage = regexp.MustCompile(`"image": "[^"]*"`)
+
+// useImage sets controller.image in the sandbox's config.
+func (s sandbox) useImage(t *testing.T, image string) {
+	t.Helper()
+	cfg, err := os.ReadFile(s.configFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(configImage.FindAll(cfg, -1)); n != 1 {
+		t.Fatalf("want one controller.image in the config, found %d:\n%s", n, cfg)
+	}
+	cfg = configImage.ReplaceAll(cfg, []byte(`"image": "`+image+`"`))
+	if err := os.WriteFile(s.configFile(), cfg, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

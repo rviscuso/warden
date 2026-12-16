@@ -19,10 +19,11 @@ import (
 )
 
 var (
-	argsCompose = []string{"compose", "version", "--format", "json"}
-	argsInfo    = []string{"info", "--format", "{{json .}}"}
-	argsVersion = []string{"version", "--format", "{{json .}}"}
-	argsPS      = []string{"ps", "-aq", "--no-trunc"}
+	argsCompose   = []string{"compose", "version", "--format", "json"}
+	argsInfo      = []string{"info", "--format", "{{json .}}"}
+	argsVersion   = []string{"version", "--format", "{{json .}}"}
+	argsPS        = []string{"ps", "-aq", "--no-trunc"}
+	argsCtrlImage = []string{"image", "inspect", "--format", "{{json .}}", "sha256:" + strings.Repeat("0", 64)}
 )
 
 const zeroID = "00000000-0000-0000-0000-000000000000"
@@ -93,6 +94,7 @@ func newHarness(t *testing.T) *harness {
 	h.fake.OnFile(argsInfo, "testdata/docker-info-rootful.json")
 	h.fake.OnFile(argsVersion, "testdata/docker-version.json")
 	h.fake.On(argsPS, dockertest.Response{})
+	h.fake.OnFile(argsCtrlImage, "testdata/image-inspect-good.json")
 	h.setupCanary()
 	return h
 }
@@ -797,4 +799,64 @@ func TestSharedMountsAfterDown(t *testing.T) {
 	h.fake.On(argsPS, dockertest.Response{Stdout: cID})
 	h.fake.On(inspectArgs(cID), dockertest.Response{Stdout: "[" + containerJSON(cID, "warden-controller", mnt{h.ws, "/workspace"}) + "]"})
 	expect(t, h.run(), "host.shared-mounts", Fail, "warden-controller")
+}
+
+func TestControllerImageOnlyInCheckMode(t *testing.T) {
+	h := newHarness(t)
+	rep := h.run()
+	if slices.Contains(ids(rep), "controller.image") || h.fake.Called(argsCtrlImage) {
+		t.Fatal("init mode checked the controller image")
+	}
+	h.env.Mode = ModeCheck
+	rep = h.run()
+	expect(t, rep, "controller.image", Pass, "sha256:"+strings.Repeat("0", 64))
+	got := ids(rep)
+	if i := slices.Index(got, "controller.image"); i < 1 || got[i-1] != "daemon.reachable" {
+		t.Fatalf("controller.image not right after daemon.reachable: %v", got)
+	}
+}
+
+func TestControllerImageNotLocal(t *testing.T) {
+	h := newHarness(t)
+	h.env.Mode = ModeCheck
+	h.fake.On(argsCtrlImage, dockertest.Response{ExitCode: 1, Stderr: "Error: No such image: sha256:0000"})
+	r := expect(t, h.run(), "controller.image", Fail, "is not on this machine")
+	if !strings.Contains(r.Fix, "warden init") {
+		t.Fatalf("fix %q", r.Fix)
+	}
+}
+
+func TestControllerImageBreaksTheContract(t *testing.T) {
+	h := newHarness(t)
+	h.env.Mode = ModeCheck
+	bad := strings.Replace(h.fixture("image-inspect-good.json"), `"User":"65534:65534"`, `"User":"root"`, 1)
+	h.fake.On(argsCtrlImage, dockertest.Response{Stdout: bad})
+	expect(t, h.run(), "controller.image", Fail, "USER is root")
+
+	h.fake.On(argsCtrlImage, dockertest.Response{ExitCode: 1, Stderr: "permission denied"})
+	expect(t, h.run(), "controller.image", Fail, "permission denied")
+}
+
+func TestControllerImageNeedsTheDaemon(t *testing.T) {
+	h := newHarness(t)
+	h.env.Mode = ModeCheck
+	h.fake.OnFile(argsInfo, "testdata/docker-info-unreachable.json")
+	expect(t, h.run(), "controller.image", Fail, "not run: depends on daemon.reachable")
+	if h.fake.Called(argsCtrlImage) {
+		t.Fatal("inspected the image without a daemon")
+	}
+}
+
+func TestControllerImageByDigestShowsTheID(t *testing.T) {
+	h := newHarness(t)
+	h.env.Mode = ModeCheck
+	ref := "registry.example/warden/controller@sha256:" + strings.Repeat("ab", 32)
+	cfg, err := os.ReadFile(filepath.Join(h.root, "config/warden/config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = []byte(strings.Replace(string(cfg), `"image": "sha256:`+strings.Repeat("0", 64)+`"`, `"image": "`+ref+`"`, 1))
+	h.write("config/warden/config.json", string(cfg), 0o600)
+	h.fake.On([]string{"image", "inspect", "--format", "{{json .}}", ref}, dockertest.Response{Stdout: h.fixture("image-inspect-good.json")})
+	expect(t, h.run(), "controller.image", Pass, ref+" is sha256:"+strings.Repeat("0", 64))
 }

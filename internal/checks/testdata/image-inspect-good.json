@@ -1,0 +1,1 @@
+{"Id":"sha256:0000000000000000000000000000000000000000000000000000000000000000","Os":"linux","Architecture":"amd64","Config":{"User":"65534:65534","WorkingDir":"/workspace","Env":["PATH=/usr/local/bin:/usr/bin:/bin","HOME=/home/agent","DISABLE_AUTOUPDATER=1"]}}
