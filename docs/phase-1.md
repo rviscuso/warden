@@ -103,9 +103,16 @@ Order:
    - if any step fails, `init` stops (exit 1) with the error and the folder's path; Warden never
      removes a folder.
    Warden never runs git in an existing workspace.
-2. **Allowed domains**: `api.anthropic.com` and `platform.claude.com` are always included and
-   printed as such. `Add a domain (Enter to finish):` repeats; each entry is validated as an
-   allowlist entry. A duplicate, including either built-in, gets "already included".
+2. **Allowed domains** (changed after the first live runs: the same entries as `warden egress`):
+   - `api.anthropic.com` and `platform.claude.com` are always included and printed as such.
+   - `Add domains (Enter to finish):` repeats. A line may hold several entries separated by spaces,
+     as `warden egress allow` takes them, each checked by the `egress.allow` rules (a leading dot
+     also allows subdomains). If any entry on a line is invalid, the line adds nothing and says
+     which entry and why. A duplicate, including either built-in, gets "already included".
+   - Then the open-egress warning (`docs/phase-1b.md`, "Open egress") and
+     `Open egress to any public HTTPS host? [y/N]`. On `y`, the config gets `egress.allow_all: true`,
+     as `warden egress open` sets it; the list is still written and applies after
+     `warden egress reset`. Anything else leaves egress closed.
 3. **Limits**: `Memory in MB [1536]`, `CPUs [1.5]`, `Process limit [512]`, each with its range.
 4. **Remote Control name** `[warden]`.
 5. **Runtime image**: the busybox digest pinned in code (`images.RuntimeImage`). There is no prompt
@@ -114,15 +121,21 @@ Order:
    `Pull it now? [y/N]`. On `y`: `docker pull <ref>` (10 minutes), then it must be local. On
    anything else, or if the pull fails: `init` continues; the checks will fail `canary.image` with
    the fix. Only that image, only by that digest.
-6. **Controller image**: `Controller image ID, or "build" [<default>]`.
-   - The default is the recorded reference build (below) if it is still usable, otherwise `build`.
-   - An entered ID must be a valid image reference, be local and pass the contract check.
-   - `build`: requires `docker buildx version` to succeed, run with the build's own Docker config
-     (below); otherwise one line with the install hint and the prompt repeats. Then (phase 1b) a
-     `y/N` for each runtime and for each chosen runtime's package registry (`docs/phase-1b.md`). Then one line naming
-     the Claude Code version, the base image digest and the Debian packages, all parsed from the
-     embedded Dockerfile; the exact build command; and
-     `Build it now? [y/N]`. Anything but `y` asks for the controller image again.
+6. **Controller image** (changed after the first live runs: no image question). `init` always
+   uses Warden's reference image, with the runtimes chosen here; a user who wants another image
+   edits `controller.image` afterwards, and the `controller.image` check holds it to the contract.
+   - First (phase 1b) a `y/N` for each runtime and for each chosen runtime's package registry
+     (`docs/phase-1b.md`). Each runtime's default is `y` (`[Y/n]`) if the usable reference build
+     record (below) has it, otherwise `N`; the registry questions default to `N` as before.
+   - **Reuse**: if the record matches the chosen runtimes and is still usable, `init` prints
+     `✓ controller image <ID> (reference build of <date>, runtimes: <names or none>)` and uses it.
+     Nothing is built.
+   - **Build** otherwise: requires `docker buildx version` to succeed, run with the build's own
+     Docker config (below); if it doesn't, `init` prints the install hint and exits 1, writing
+     nothing. Then one line naming the Claude Code version, the base image digest, the Debian
+     packages and the runtimes, all parsed from the generated Dockerfile; the exact build command;
+     and `Build it now? [y/N]`. Anything but `y`, or a failed build, exits 1 with nothing written
+     and the fix: run `warden init` again.
    - **The build**: the Dockerfile compiled into the binary (`go:embed` of
      `images/controller/Dockerfile` in package `images`; the contract test still covers that file)
      is written to a fresh `<state>/build/<random>/context/` (directories 0700) holding nothing else.
@@ -134,8 +147,8 @@ Order:
      The build cache is allowed. Output: the build output streams to the terminal as it runs (decided in
      review), through `internal/termsafe`: every control character except newline and tab is removed,
      including ESC and the UTF-8 C1 controls, since `RUN` steps print untrusted text. A failed build
-     asks for the controller image again. The build directory is always removed.
-   - **The contract check** (for a built or an entered image), from `docker image inspect`: `Os`
+     exits 1 with nothing written. The build directory is always removed.
+   - **The contract check** (for a built or a reused image), from `docker image inspect`: `Os`
      `linux` and `Architecture` the host's; `Config.User` set and not root (`0`, `root`, `0:…`,
      `root:…`); no `Entrypoint`; `WorkingDir` `/workspace`; `Env` has `HOME=/home/agent` and
      `DISABLE_AUTOUPDATER=1`. Any `Cmd` is allowed, including one inherited from the base image
@@ -143,10 +156,15 @@ Order:
      only for a container with no entrypoint, and every container Warden runs sets one
      (`compose.Validate` requires it), so the `Cmd` never runs. The live test proves it.
    - **The reference build record**: after a build passes the contract check, `<state>/reference-image.json`
-     (0600, atomic) holds `{image_id, dockerfile_sha256, built_at}`. A later guided `init` offers it as
-     the default only if the image is still local, passes the contract check, and
+     (0600, atomic) holds `{image_id, dockerfile_sha256, built_at}`. A later guided `init` reuses it
+     only if the image is still local, passes the contract check, and
      `dockerfile_sha256` equals the embedded Dockerfile's. A Docker label can't serve: anyone with
      Docker access can set one. The state directory is never mounted.
+   - **The tag** (for people only): after the record is written, `docker tag <ID>
+     warden-controller:<first 12 hex of dockerfile_sha256>`, so `docker images` names the build.
+     Warden never reads the tag: reuse, the config and every check go by the recorded ID, since
+     anyone with Docker access can move a tag. A failed `docker tag` is one warning line and
+     changes nothing else. Older tags are left in place.
 7. **Review**: the full config is printed on stdout, then `Write it to <path> (mode 0600)? [y/N]`.
    Anything but `y` writes nothing and exits 1. On `y` it is written with exclusive create (if a
    config appeared meanwhile, `init` fails) in exactly the shown bytes. The docker socket is the
@@ -163,7 +181,8 @@ printed in full with its fix. On success: `All checks passed. Pinned daemon <id>
 - Declining the pull, or a failed pull, doesn't stop `init`: the config is still offered, and
   `canary.image` then fails with the `docker pull` fix.
 - The config stores the resolved workspace path, the one that was validated.
-- A typed `name@sha256:` reference is written to the config as its image ID.
+- A typed `name@sha256:` reference was written to the config as its image ID (moot since the
+  image question was removed).
 - git is looked for before "Create it and run git init?"; without it nothing is created. If
   `git init` fails after the folder was made, `init` stops and leaves the folder.
 - The summary prints any check outside the four groups in full.
