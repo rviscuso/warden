@@ -346,8 +346,12 @@ func TestGuidedControllerImageRefusals(t *testing.T) {
 func (h *host) scriptBuild(id string) []string {
 	dir := filepath.Join(h.stateDir(), "build", strings.Repeat("00", 16))
 	args := []string{"buildx", "build", "--progress=plain", "--iidfile", filepath.Join(dir, "iid"), filepath.Join(dir, "context")}
+	dc := filepath.Join(dir, "docker-config")
 	h.fake.On([]string{"buildx", "version"}, dockertest.Response{Stdout: "buildx v0.20.0\n"})
 	h.fake.On(args, dockertest.Response{Do: func([]byte) {
+		// What the real buildx does to DOCKER_CONFIG.
+		os.WriteFile(filepath.Join(dc, ".token_seed"), []byte("x"), 0o600)
+		os.Mkdir(filepath.Join(dc, "buildx"), 0o700)
 		got, _ := os.ReadFile(filepath.Join(dir, "context", "Dockerfile"))
 		if string(got) != string(images.ControllerDockerfile) {
 			h.t.Error("context isn't the embedded Dockerfile")
@@ -383,6 +387,16 @@ func TestGuidedBuildsAndReuses(t *testing.T) {
 	rec, err := refimage.LoadRecord(h.stateDir())
 	if err != nil || rec == nil || rec.ImageID != built || rec.DockerfileSHA256 != images.DockerfileSHA256() || !rec.BuiltAt.Equal(h.now) {
 		t.Fatalf("record %+v %v", rec, err)
+	}
+	// buildx ran with the build's own Docker config, never the shared one.
+	dc := filepath.Join(h.stateDir(), "build", strings.Repeat("00", 16), "docker-config")
+	for _, a := range [][]string{{"buildx", "version"}, args} {
+		if got, ok := h.fake.ConfigOf(a); !ok || got != dc {
+			t.Errorf("docker %s ran with DOCKER_CONFIG %q, want %q", strings.Join(a, " "), got, dc)
+		}
+	}
+	if got, _ := h.fake.ConfigOf(inspectJSONArgs(built)); got != "" {
+		t.Errorf("the contract check ran with DOCKER_CONFIG %q", got)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(h.stateDir(), "build")); len(entries) != 0 {
 		t.Fatalf("build dirs left: %v", entries)

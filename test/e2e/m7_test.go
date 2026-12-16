@@ -208,6 +208,14 @@ func TestGuidedInit(t *testing.T) {
 	if !before[built] {
 		t.Cleanup(func() { removeImage(t, built) })
 	}
+	// buildx wrote its state into the build's own Docker config, removed
+	// with the build; Warden's shared one is still empty.
+	for _, d := range []string{"docker-config", "build"} {
+		entries, err := os.ReadDir(filepath.Join(s.state, "warden", d))
+		if err != nil || len(entries) != 0 {
+			t.Errorf("%s after the build: %v %v", d, entries, err)
+		}
+	}
 	if _, err := refimage.Check(context.Background(), dockerRunner(t), built, runtime.GOARCH); err != nil {
 		t.Fatalf("built image: %v", err)
 	}

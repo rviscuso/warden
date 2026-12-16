@@ -111,15 +111,19 @@ Order:
 6. **Controller image**: `Controller image ID, or "build" [<default>]`.
    - The default is the recorded reference build (below) if it is still usable, otherwise `build`.
    - An entered ID must be a valid image reference, be local and pass the contract check.
-   - `build`: requires `docker buildx version` to succeed (otherwise one line with the install hint
-     and the prompt repeats). Then one line naming the Claude Code version, the base image digest
-     and the Debian packages, all parsed from the embedded Dockerfile; the exact build command; and
+   - `build`: requires `docker buildx version` to succeed, run with the build's own Docker config
+     (below); otherwise one line with the install hint and the prompt repeats. Then one line naming
+     the Claude Code version, the base image digest and the Debian packages, all parsed from the
+     embedded Dockerfile; the exact build command; and
      `Build it now? [y/N]`. Anything but `y` asks for the controller image again.
    - **The build**: the Dockerfile compiled into the binary (`go:embed` of
      `images/controller/Dockerfile` in package `images`; the contract test still covers that file)
      is written to a fresh `<state>/build/<random>/context/` (directories 0700) holding nothing else.
      `docker buildx build --progress=plain --iidfile <state>/build/<random>/iid <context>`, 20 minutes,
-     with Warden's empty Docker config, so buildx uses its default builder on the pinned daemon.
+     with the build's own empty Docker config, `<state>/build/<random>/docker-config` (0700), so
+     buildx uses its default builder on the pinned daemon. buildx writes its own state there
+     (`buildx/`, `.token_seed`); a separate directory keeps the shared `<state>/docker-config` empty,
+     which every later docker call requires (see "Docker runner").
      The build cache is allowed. Output: the build output streams to the terminal as it runs (decided in
      review), through `internal/termsafe`: every control character except newline and tab is removed,
      including ESC and the UTF-8 C1 controls, since `RUN` steps print untrusted text. A failed build
@@ -317,6 +321,11 @@ Tests cover each rule, symlinks pointing into a forbidden path, `..` segments, a
   `docker compose`); otherwise the runner fails with the exact fix. If it exists with
   looser permissions or another owner, the runner fails with the exact fix; it never changes
   permissions silently.
+- The reference build (and its `buildx version` check) is the one exception to the shared
+  `docker-config`: it runs with its own empty directory under `<state>/build/<random>/`, checked the
+  same way and deleted with the build, because buildx writes its state into `DOCKER_CONFIG`.
+  Allowing buildx's files in the shared directory was rejected: `buildx/` can select the builder,
+  including a remote one.
 - argv only. Never `sh -c`.
 - Every call has a timeout: 30 seconds by default; callers override it (`docker compose up`/`down`: 5 minutes).
   A caller overrides it by passing a context with a deadline.
