@@ -255,3 +255,18 @@ func TestProxyForwardListenFailure(t *testing.T) {
 		}
 	}
 }
+
+// --allow-all reaches the proxy: its start line says so.
+func TestProxyAllowAllFlag(t *testing.T) {
+	r := startProxy(t, "--listen", "127.0.0.1:0", "--allow", "api.anthropic.com", "--allow-all")
+	<-r.listenedOn
+	<-r.bound
+	start := waitLine(t, r.stdout, `"event":"start"`)
+	if !strings.Contains(start, `"allow_all":true`) {
+		t.Errorf("start line %s lacks allow_all", start)
+	}
+	r.stop()
+	if code := r.wait(t); code != ExitOK {
+		t.Errorf("exit %d, stderr %q", code, r.stderr.String())
+	}
+}
