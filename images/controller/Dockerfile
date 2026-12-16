@@ -26,8 +26,11 @@
 FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS base
 
 ARG DEBIAN_FRONTEND=noninteractive
+# libatomic1 is a C runtime library that the official Node.js builds need
+# (docs/phase-1b.md); without it node fails to start. It is installed here
+# because runtime fragments may not use apt.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git ripgrep less procps \
+ && apt-get install -y --no-install-recommends ca-certificates git ripgrep less procps libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 
 # Claude Code 2.1.309 (stable channel), the native binary install.sh would

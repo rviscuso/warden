@@ -130,8 +130,8 @@ func contract(src string) (problems []string) {
 	if len(versions) != 2 || versions["linux-x64"] == "" || versions["linux-x64"] != versions["linux-arm64"] {
 		bad("Claude Code downloads %v: want linux-x64 and linux-arm64, at one version", versions)
 	}
-	if !strings.Contains(src, "ca-certificates git ripgrep less procps") {
-		bad("the packages must be ca-certificates git ripgrep less procps")
+	if !strings.Contains(src, "ca-certificates git ripgrep less procps libatomic1") {
+		bad("the packages must be ca-certificates git ripgrep less procps libatomic1")
 	}
 	return problems
 }
@@ -152,9 +152,9 @@ func TestContractRefuses(t *testing.T) {
 		"user 0":           {"USER 65534:65534", "USER 0:0"},
 		"no user":          {"USER 65534:65534", ""},
 		"user by name":     {"USER 65534:65534", "USER nobody"},
-		"iptables":         {"less procps", "less procps iptables"},
-		"sudo":             {"less procps", "less procps sudo"},
-		"curl":             {"less procps", "less procps curl"},
+		"iptables":         {"procps libatomic1", "procps libatomic1 iptables"},
+		"sudo":             {"procps libatomic1", "procps libatomic1 sudo"},
+		"curl":             {"procps libatomic1", "procps libatomic1 curl"},
 		"installer":        {"RUN mkdir -m 0755 /home/agent", "RUN mkdir -m 0755 /home/agent && bash install.sh"},
 		"setuid":           {"RUN mkdir -m 0755 /home/agent", "RUN mkdir -m 0755 /home/agent && chmod u+s /usr/bin/git"},
 		"unpinned claude":  {"releases/2.1.309/linux-x64", "releases/latest/linux-x64"},
@@ -167,7 +167,7 @@ func TestContractRefuses(t *testing.T) {
 		"entrypoint":       {"WORKDIR /workspace", "WORKDIR /workspace\nENTRYPOINT [\"claude\"]"},
 		"copy":             {"WORKDIR /workspace", "WORKDIR /workspace\nCOPY . /opt"},
 		"unknown":          {"WORKDIR /workspace", "WORKDIR /workspace\nVOLUME /data"},
-		"packages":         {"ca-certificates git ripgrep less procps", "ca-certificates git less procps"},
+		"packages":         {"ca-certificates git ripgrep less procps libatomic1", "ca-certificates git ripgrep less procps"},
 	}
 	for name, c := range cases {
 		if !strings.Contains(string(good), c[0]) {

@@ -22,7 +22,8 @@ RUN mkdir -p /opt/node \
  && tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 --no-same-owner \
  && rm /tmp/node.tar.gz \
  && ln -s /opt/node/bin/node /opt/node/bin/npm /opt/node/bin/npx /usr/local/bin/ \
- && chmod -R a+rX,go-w /opt/node
+ && chmod -R a+rX,go-w /opt/node \
+ && /usr/local/bin/node --version
 # Global installs go to the agent home, since /opt is read-only to the
 # agent; their commands come last on PATH, so `npm install -g pnpm` works
 # but can't shadow the image's own tools. No update checks, and no Next.js

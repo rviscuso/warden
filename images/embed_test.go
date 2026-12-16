@@ -39,7 +39,7 @@ func TestDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "Claude Code 2.1.309 on debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4, with ca-certificates git ripgrep less procps"
+	want := "Claude Code 2.1.309 on debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4, with ca-certificates git ripgrep less procps libatomic1"
 	if ref.String() != want {
 		t.Fatalf("got  %s\nwant %s", ref, want)
 	}
