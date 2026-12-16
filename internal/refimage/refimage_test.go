@@ -60,7 +60,6 @@ func TestCheckRefuses(t *testing.T) {
 		"uid 0":        {func(i *inspected) { i.Config.User = "0:1000" }, "USER is root"},
 		"no user":      {func(i *inspected) { i.Config.User = "" }, "no USER"},
 		"entrypoint":   {func(i *inspected) { i.Config.Entrypoint = []string{"/bin/sh"} }, "ENTRYPOINT"},
-		"cmd":          {func(i *inspected) { i.Config.Cmd = []string{"bash"} }, "CMD"},
 		"workdir":      {func(i *inspected) { i.Config.WorkingDir = "/" }, "WorkingDir"},
 		"home":         {func(i *inspected) { i.Config.Env = []string{"HOME=/root", "DISABLE_AUTOUPDATER=1"} }, "HOME=/home/agent"},
 		"autoupdater":  {func(i *inspected) { i.Config.Env = []string{"HOME=/home/agent"} }, "DISABLE_AUTOUPDATER=1"},
@@ -256,5 +255,25 @@ func TestBuildStreamsSafely(t *testing.T) {
 	os.WriteFile(b.iidFile(), []byte("latest"), 0o600)
 	if _, err := b.Run(ctx, f, &out); err == nil {
 		t.Fatal("bad iid accepted")
+	}
+}
+
+// An image with a CMD passes, as the reference image does with Debian's
+// inherited CMD ["bash"]: Warden sets every container's entrypoint, so the
+// CMD never runs.
+func TestCheckAllowsACmd(t *testing.T) {
+	f := dockertest.New(t)
+	im := good()
+	data, err := json.Marshal(im)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	json.Unmarshal(data, &raw)
+	raw["Config"].(map[string]any)["Cmd"] = []string{"bash"}
+	data, _ = json.Marshal(raw)
+	f.On([]string{"image", "inspect", "--format", "{{json .}}", goodID}, dockertest.Response{Stdout: string(data)})
+	if id, err := Check(ctx, f, goodID, "amd64"); err != nil || id != goodID {
+		t.Fatalf("got %q, %v", id, err)
 	}
 }
