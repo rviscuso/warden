@@ -130,6 +130,7 @@ func Run(env Env) *Report {
 
 	r.configValid()
 	r.workspaceValid()
+	r.workspaceGit()
 	r.notRoot()
 	r.hostOS()
 	r.cgroup2()
@@ -253,6 +254,31 @@ func (r *run) workspaceValid() {
 	}
 	r.rep.Workspace = ws
 	r.pass(id, title, ws)
+}
+
+// workspaceGit requires the workspace to be a repository root: worktree
+// sessions need one. It looks with lstat only: Warden never runs git in a
+// folder the agent can write to.
+func (r *run) workspaceGit() {
+	const id, title = "workspace.git", "workspace is a git repository root"
+	if !r.need(id, title, "workspace.valid") {
+		return
+	}
+	const fix = "point controller.workspace at the repository itself, or run git init in it"
+	p := filepath.Join(r.rep.Workspace, ".git")
+	fi, err := os.Lstat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		r.fail(id, title, p+" does not exist", fix)
+	case err != nil:
+		r.fail(id, title, oneLine(err), fix)
+	case fi.Mode()&fs.ModeSymlink != 0:
+		r.fail(id, title, p+" is a symlink, not a directory", fix)
+	case !fi.IsDir():
+		r.fail(id, title, p+" is not a directory (a git worktree has a .git file; its repository root is elsewhere)", fix)
+	default:
+		r.pass(id, title, p)
+	}
 }
 
 // ---- host ----

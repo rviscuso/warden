@@ -54,7 +54,7 @@ func newHarness(t *testing.T) *harness {
 		State:  filepath.Join(root, "state", "warden"),
 		Share:  filepath.Join(root, "share", "warden"),
 	}
-	for _, d := range []string{filepath.Join(root, "home"), h.ws, dirs.Config, dirs.State, dirs.Share, dirs.DockerConfigDir(), filepath.Join(root, "hostfs/sys/fs/cgroup"), filepath.Join(root, "bin")} {
+	for _, d := range []string{filepath.Join(root, "home"), h.ws, filepath.Join(h.ws, ".git"), dirs.Config, dirs.State, dirs.Share, dirs.DockerConfigDir(), filepath.Join(root, "hostfs/sys/fs/cgroup"), filepath.Join(root, "bin")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -179,7 +179,7 @@ func TestAllPassInit(t *testing.T) {
 	if !rep.OK() {
 		t.Fatal("report not OK")
 	}
-	want := []string{"config.valid", "workspace.valid", "host.not-root", "host.os", "host.cgroup2",
+	want := []string{"config.valid", "workspace.valid", "workspace.git", "host.not-root", "host.os", "host.cgroup2",
 		"host.docker-cli", "host.docker-access", "host.compose", "daemon.reachable", "daemon.mode",
 		"daemon.cgroup", "daemon.seccomp", "daemon.apparmor", "daemon.version", "host.shared-mounts"}
 	for _, c := range canaryIDs() {
@@ -970,4 +970,37 @@ func TestHostPortsHeldByWardensProxy(t *testing.T) {
 		h.fake.On(inspect, dockertest.Response{ExitCode: 1, Stderr: "No such container"})
 		expect(t, h.run(), "host.ports", Fail, "Warden's own proxy can't be checked")
 	})
+}
+
+// workspace.git takes a real .git directory only: not missing, not a file
+// (a worktree's), not a symlink. It never runs git.
+func TestWorkspaceGit(t *testing.T) {
+	const fix = "point controller.workspace at the repository itself, or run git init in it"
+	h := newHarness(t)
+	dotgit := filepath.Join(h.ws, ".git")
+	r := expect(t, h.run(), "workspace.git", Pass, dotgit)
+	if r.Fix != "" {
+		t.Errorf("fix on a pass: %q", r.Fix)
+	}
+
+	os.Remove(dotgit)
+	r = expect(t, h.run(), "workspace.git", Fail, dotgit+" does not exist")
+	if r.Fix != fix {
+		t.Errorf("fix %q", r.Fix)
+	}
+
+	os.WriteFile(dotgit, []byte("gitdir: /elsewhere/.git/worktrees/x\n"), 0o600)
+	expect(t, h.run(), "workspace.git", Fail, dotgit+" is not a directory (a git worktree has a .git file")
+
+	os.Remove(dotgit)
+	real := filepath.Join(h.root, "real-git")
+	os.Mkdir(real, 0o700)
+	os.Symlink(real, dotgit)
+	expect(t, h.run(), "workspace.git", Fail, dotgit+" is a symlink, not a directory")
+
+	// A workspace that fails validation isn't looked at.
+	os.Remove(dotgit)
+	os.Mkdir(dotgit, 0o700)
+	h.writeConfig(h.root, h.sock)
+	expect(t, h.run(), "workspace.git", Fail, "not run: depends on workspace.valid")
 }

@@ -16,7 +16,7 @@ func TestInitSummaryOnTerminal(t *testing.T) {
 		t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	t.Logf("\n%s", r.stdout)
-	for _, want := range []string{"✓ config  2 passed\n", "✓ host    ", "✓ daemon  ", "✓ canary  ",
+	for _, want := range []string{"✓ config  3 passed\n", "✓ host    ", "✓ daemon  ", "✓ canary  ",
 		"All checks passed. Pinned daemon " + zeroID + " at " + h.sock + ".\nNext: warden up\n"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("missing %q", want)
