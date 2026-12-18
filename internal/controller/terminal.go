@@ -54,3 +54,13 @@ func StripTerminal(s string) string {
 	s = escSeq.ReplaceAllString(s, "")
 	return strings.ReplaceAll(s, "\r", "\n")
 }
+
+// TerminalReset turns off the terminal modes a full-screen program such as
+// Claude Code switches on. warden login writes it after each time Claude
+// Code had the terminal: Ctrl-C can end it before it switches them off, and
+// the terminal then prints garbage for each mouse move and focus change.
+// Each sequence is ignored by a terminal that doesn't use it.
+const TerminalReset = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l" + // mouse reporting
+	"\x1b[?1004l" + // focus reporting
+	"\x1b[?2004l" + // bracketed paste
+	"\x1b[?25h" // show the cursor

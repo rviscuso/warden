@@ -219,12 +219,6 @@ func commands() []*command {
 			},
 		},
 		{
-			name:    "attach",
-			summary: "Connect your terminal to Claude Code in the controller",
-			detail:  "Attach your terminal to Claude Code in Warden's running controller, for example to log in on a first run. Detach with Ctrl-P then Ctrl-Q: Claude Code keeps running, and Warden switches off the terminal modes Claude Code left on. Ctrl-C stops Claude Code. Needs a terminal.",
-			define:  defineAttach,
-		},
-		{
 			name:    "egress",
 			args:    "list | allow HOST... | remove HOST... | open | reset",
 			summary: "List or change the hosts the agent may reach (asks y/N)",

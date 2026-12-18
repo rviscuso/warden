@@ -119,21 +119,6 @@ func defineDown(*flag.FlagSet) func(*env, []string) int {
 	}
 }
 
-func defineAttach(*flag.FlagSet) func(*env, []string) int {
-	return func(e *env, pos []string) int {
-		if len(pos) > 0 {
-			return usageError(e, "attach", "unexpected arguments: "+strings.Join(pos, " "))
-		}
-		// docker attach needs the terminal itself, both ways.
-		out, ok := e.stdout.(io.Reader)
-		if !e.terminal() || !ok || !e.isTerminal(out) {
-			fmt.Fprintln(e.stderr, "warden attach: needs a terminal: run it in an interactive shell, with nothing redirected")
-			return ExitFail
-		}
-		return runController(e, "attach", controller.Attach)
-	}
-}
-
 func runStatus(e *env, jsonOut bool) int {
 	return runController(e, "status", func(ce controller.Env) error { return controller.Status(ce, jsonOut) })
 }

@@ -1,6 +1,6 @@
 // Package controller runs Warden's sandbox: it generates the compose
 // project (the egress proxy and the controller), and implements up, down,
-// status, logs and attach, and post-start verification. See
+// login, status and logs, and post-start verification. See
 // docs/phase-1.md, "Controller".
 package controller
 
