@@ -31,8 +31,12 @@
         "claude"
       ],
       "command": [
-        "--remote-control",
-        "warden"
+        "remote-control",
+        "--name",
+        "warden",
+        "--spawn=worktree",
+        "--capacity",
+        "2"
       ],
       "environment": {
         "CLAUDE_CONFIG_DIR": "/home/agent/.claude",
@@ -68,9 +72,7 @@
       ],
       "depends_on": [
         "proxy"
-      ],
-      "tty": true,
-      "stdin_open": true
+      ]
     },
     "proxy": {
       "user": "1000:1000",

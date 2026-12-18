@@ -277,18 +277,38 @@ func TestNoMPTCPHost(t *testing.T) {
 	}
 }
 
-// TestTTY: the controller's interactive terminal renders and validates.
+// TestTTY: a terminal renders and validates only on the policy's
+// TerminalService (warden login's sign-in container), only as true.
 func TestTTY(t *testing.T) {
 	f := validFile(t)
 	s := f.Services["proxy"]
 	s.TTY, s.StdinOpen = true, true
 	f.Services["proxy"] = s
-	b, err := Render(f, pol)
+	login := pol
+	login.TerminalService = "proxy"
+	b, err := Render(f, login)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(b), `"tty": true`) || !strings.Contains(string(b), `"stdin_open": true`) {
 		t.Fatalf("rendered:\n%s", b)
+	}
+	// No terminal service (the warden project, the canary): refused.
+	if _, err := Render(f, pol); err == nil || !strings.Contains(err.Error(), "tty: only the sign-in service may have a terminal") {
+		t.Fatalf("no terminal service: %v", err)
+	}
+	// Another service named: refused.
+	other := pol
+	other.TerminalService = "login"
+	if _, err := Render(f, other); err == nil {
+		t.Fatal("a terminal on a service the policy doesn't name")
+	}
+	// On the terminal service, only true.
+	for key, v := range map[string]any{"tty": false, "stdin_open": 1} {
+		fn := func(_, s map[string]any) { s[key] = v }
+		if err := Validate(mutate(t, fn), login); err == nil || !strings.Contains(err.Error(), "may only be true") {
+			t.Errorf("%s %v: %v", key, v, err)
+		}
 	}
 }
 

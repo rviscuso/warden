@@ -284,6 +284,7 @@ func Up(env Env) error {
 		RuntimeImage: images.RuntimeImage, Binary: bin, Allow: cfg.Egress.Allow,
 		Image: cfg.Controller.Image, Workspace: ws, AgentHome: home,
 		RemoteControlName: cfg.Controller.RemoteControlName,
+		MaxSessions:       cfg.Controller.Sessions(),
 		Resources:         hardening.Resources{MemoryMB: res.MemoryMB, CPUs: res.CPUs, Pids: res.PIDs},
 		Host:              hardening.Host{MPTCP: mptcp},
 		Ports:             cfg.Controller.Ports,

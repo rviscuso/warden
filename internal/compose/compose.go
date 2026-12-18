@@ -106,6 +106,10 @@ type Policy struct {
 	// any.
 	Ports       []config.Port
 	PortService string
+	// TerminalService is the one service that may set tty and stdin_open,
+	// and only to true: the sign-in container of warden login. "" (the warden
+	// project, the canary): no service gets a terminal.
+	TerminalService string
 }
 
 // DefaultSockets are refused as mount sources on every host, besides the
@@ -172,6 +176,9 @@ func Validate(b []byte, p Policy) error {
 			return fmt.Errorf("compose: service %s: %w", name, err)
 		}
 		if err := validatePorts(name, m, p); err != nil {
+			return fmt.Errorf("compose: service %s: %w", name, err)
+		}
+		if err := validateTerminal(name, m, p); err != nil {
 			return fmt.Errorf("compose: service %s: %w", name, err)
 		}
 	}
@@ -300,12 +307,6 @@ func validateService(m map[string]any, nets, svcs map[string]any, p Policy) erro
 		return errors.New("memswap_limit must equal mem_limit: no swap")
 	case err4 != nil || !(cpus > 0):
 		return errors.New("cpus must be positive")
-	}
-
-	for _, key := range []string{"tty", "stdin_open"} {
-		if v, ok := m[key]; ok && v != true {
-			return fmt.Errorf("%s %v: may only be true", key, v)
-		}
 	}
 
 	if s, ok := m["container_name"].(string); !ok || s == "" {
@@ -527,6 +528,22 @@ func exactSysctls(v any) error {
 	}
 	if !ok {
 		return fmt.Errorf("sysctls %v: must be exactly %v", v, want)
+	}
+	return nil
+}
+
+// validateTerminal allows tty and stdin_open only on p.TerminalService, and
+// only with the value true.
+func validateTerminal(name string, m map[string]any, p Policy) error {
+	for _, key := range []string{"tty", "stdin_open"} {
+		v, ok := m[key]
+		switch {
+		case !ok:
+		case p.TerminalService == "" || name != p.TerminalService:
+			return fmt.Errorf("%s: only the sign-in service may have a terminal", key)
+		case v != true:
+			return fmt.Errorf("%s %v: may only be true", key, v)
+		}
 	}
 	return nil
 }
