@@ -77,6 +77,10 @@ func newSandbox(t *testing.T) sandbox {
 			t.Fatal(err)
 		}
 	}
+	// A repository root, as workspace.git requires; nothing runs git.
+	if err := os.Mkdir(filepath.Join(s.ws, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	return s
 }
 
