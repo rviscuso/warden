@@ -847,12 +847,22 @@ Precisely (decided in the M6 review):
     terminal the server writes plain timestamped lines ("Connected · <session link>", "Session
     disconnected", "Shutting down"), with no escape codes: under 1 KB in a 10-minute live run, so
     Docker's log stays small and readable.
-  - **Its sessions come back.** On start the server brings back the sessions it last served from
-    `/workspace`, so the first session can be an earlier one with an earlier
-    name.
+  - **Its sessions come back.** On start the server brings back the session it last served from
+    `/workspace`, so the first session can be an earlier one with an earlier name. Claude Code
+    records that session in the agent home (`.claude/projects/-workspace/bridge-pointer.json`), so
+    the record survives `down` and a recreated container.
+  - **After a crash `warden up` brings the session back** (required). `up` runs the server with
+    the same flags as always, never `--continue` or `--session-id`: both refuse `--spawn` and
+    `--capacity`, and `--continue` alone runs one session only. A live test (Claude Code 2.1.348
+    and 2.1.352, outside Warden) showed a plain restart reattaching the same session both after
+    SIGKILL to the server and after SIGTERM, which logs "Environment preserved. Restart `claude
+    remote-control` to reconnect existing sessions." Not yet shown: that the conversation is kept,
+    that sessions started from the app come back, a recreated container, and how long the record
+    lasts (a restart after about 25 hours got a new session).
   - **Restarts.** Per Claude Code's documentation, the server exits after about 10 minutes without
     network, and starting it again within about four hours brings its sessions back. Warden doesn't
-    restart it (no restart policy): `status` shows it exited, and `warden up` starts it again.
+    restart it (no restart policy; the operator's decision, for now): `status` shows it exited, and
+    `warden up` starts it again, through every check and post-start verification.
   - Warden doesn't set a permission mode. Claude Code's own default applies, and its permission
     questions are answered in the app.
 - **Session.** After verification `up` waits 10 s, then requires the recorded controller to be
@@ -860,6 +870,14 @@ Precisely (decided in the M6 review):
   - Running: it prints `Claude Code is running as "<name>". Start or open its sessions in the
     Claude app or at claude.ai/code.` and exits 0. That proves the server started and didn't
     give up; it doesn't prove that it is connected, and the message doesn't claim it.
+  - **The session link.** `up` then reads the last 200 lines of the controller's log through
+    `controller.StripTerminal` and `termsafe`, and takes the first line after the last `Serving
+    /workspace` line that has the form `[<time>] Connected · <link>`. That is the start session.
+    The link must match `state.RemoteControlURL` (the strict pattern from `DESIGN.md` §2), or it
+    isn't printed. A match prints `Session: <link>` (on a terminal, an OSC 8 hyperlink Warden builds
+    from the validated string; otherwise plain text). No match prints nothing more: the line above
+    already says where the sessions are, and `warden logs controller` shows the log. The link is
+    never written to state; `status` reads it the same way each time.
   - Exited: it prints the last 20 lines of the controller's log (through `controller.StripTerminal`
     and `termsafe`), stops the project as in "A failure before verification", and exits 1 with the
     fix: run `warden login` if the log asks for a login, for trust in `/workspace` or to enable
@@ -891,13 +909,15 @@ Precisely (decided in the M6 review):
     signed in: on a terminal it asks `Sign in to Claude now? [y/N]` and on `y` runs the steps above;
     otherwise it exits 1 with the fix `warden login`. The login check can't see the two questions;
     if they are unanswered, the server exits and "Session" above reports it.
-  - While Claude Code has the terminal, its output reaches it unfiltered. Afterwards Warden writes
-    `controller.TerminalReset`, as `warden attach` did.
+  - While Claude Code has the terminal, its output reaches it unfiltered: the one exception in
+    `DESIGN.md` §2, approved by the operator. Afterwards Warden writes `controller.TerminalReset`,
+    as `warden attach` did.
 - **`status [--json]`:** the pin (if it fails: printed, exit 1, nothing else queried); for each of
   `warden-proxy` and `warden-controller`: state (or `not found`), image, start time, ID, and whether
   the ID is the one Warden recorded ("not started by Warden" otherwise); a recorded incident; and,
   while the recorded controller is running with no incident, the same session line as `up`
-  (without the name if the config can't be loaded). Containers not running is not a failure: exit 0.
+  (without the name if the config can't be loaded) and the session link, read as `up` reads it
+  (`session_link` in JSON, omitted when there is none). Containers not running is not a failure: exit 0.
 - **`down`:** pin check, then `docker compose -p warden down` (5 minutes; never `-v`, never `-f`).
   The container IDs and any incident are cleared from state; the last applied file is kept
   (the next `up` diffs against it).
@@ -933,7 +953,12 @@ Precisely (decided in the M6 review):
   `warden up`, start two sessions on the server in the app and ask each for `pwd` and its git
   branch. The first must be in `/workspace` on the checked-out branch, the second under
   `/workspace/.claude/worktrees/` on a new branch, and a third must be refused. Then
-  `warden logs controller` must show the session links as plain lines.
+  `warden logs controller` must show the session links as plain lines, and `up` must have printed
+  the first session's link.
+- **Manual crash check** (same run): send a message in each session, then `docker kill
+  warden-controller`. `warden up` must print the same session link as before, and the first
+  session must still show its conversation in the app. Record whether the second session came back.
+  Then `warden down` and `warden up` (a new container): the same checks.
 
 ## Prototype results
 
