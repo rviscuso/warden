@@ -69,7 +69,7 @@ func newHost(t *testing.T) *host {
 		now: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
 	}
 	h.cwd = root
-	for _, d := range []string{h.home, h.ws, filepath.Join(root, "hostfs/sys/fs/cgroup"), filepath.Join(root, "bin")} {
+	for _, d := range []string{h.home, h.ws, filepath.Join(h.ws, ".git"), filepath.Join(root, "hostfs/sys/fs/cgroup"), filepath.Join(root, "bin")} {
 		os.MkdirAll(d, 0o700)
 	}
 	os.WriteFile(filepath.Join(root, "hostfs/sys/fs/cgroup/cgroup.controllers"), []byte("cpu\n"), 0o644)
