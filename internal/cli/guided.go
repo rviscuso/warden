@@ -264,31 +264,39 @@ func workspaceHint(err error, home string) string {
 	return fmt.Sprintf("%s %s", me.Workspace, me.Msg)
 }
 
-// domains returns the allowlist: the built-ins, then each added entry.
+// domains returns the allowlist: the built-ins, then each added entry. A
+// line may hold several entries separated by spaces, as warden egress allow
+// takes them; one invalid entry and the line adds nothing.
 func (g *guide) domains() ([]string, error) {
 	allow := append([]string(nil), guidedAllow...)
 	g.say("Allowed domains: %s (always included).", strings.Join(guidedAllow, ", "))
+lines:
 	for {
-		ans, err := g.ask("Add a domain (Enter to finish)", "")
+		ans, err := g.ask("Add domains (Enter to finish)", "")
 		if err != nil {
 			return nil, err
 		}
-		if ans == "" {
+		entries := strings.Fields(ans)
+		if len(entries) == 0 {
 			return allow, nil
 		}
-		if err := config.ValidateAllowEntry(ans); err != nil {
-			if fixed := domainHint(ans); fixed != "" && fixed != ans && config.ValidateAllowEntry(fixed) == nil {
-				g.refuse("%v: write it as %s", err, fixed)
-			} else {
-				g.refuse("%v: write a hostname such as github.com, or .github.com for its subdomains", err)
+		for _, e := range entries {
+			if err := config.ValidateAllowEntry(e); err != nil {
+				if fixed := domainHint(e); fixed != "" && fixed != e && config.ValidateAllowEntry(fixed) == nil {
+					g.refuse("%v: write it as %s; nothing on this line was added", err, fixed)
+				} else {
+					g.refuse("%v: write a hostname such as github.com, or .github.com for its subdomains; nothing on this line was added", err)
+				}
+				continue lines
 			}
-			continue
 		}
-		if slices.Contains(allow, ans) {
-			g.refuse("%s is already included", ans)
-			continue
+		for _, e := range entries {
+			if slices.Contains(allow, e) {
+				g.refuse("%s is already included", e)
+				continue
+			}
+			allow = append(allow, e)
 		}
-		allow = append(allow, ans)
 	}
 }
 
