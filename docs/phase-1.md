@@ -17,6 +17,7 @@ warden down                         stop and remove them (agent home and workspa
 warden status   [--json]            daemon pin, container states
 warden logs     proxy|controller [-n N]
 warden login                        sign in to Claude and answer its first-run questions
+warden build                        rebuild the controller image with the newest Claude Code (asks y/N)
 warden egress   list|allow H...|remove H...|open|reset   the allowlist (phase 1b; changes ask y/N)
 warden proxy    [flags]             the egress proxy itself; runs inside the proxy container
 warden probe    [flags]             the canary probe; runs inside the canary container
@@ -57,7 +58,7 @@ Exit codes: 0 success, 1 a check failed or the operation failed, 2 usage error.
    change: it prints the old and new values and asks `Re-pin to the new daemon? [y/N]` (on stderr).
    Anything but `y` keeps the old pin and exits 1. This happens only after every other check passes.
 
-`check` runs the same checks plus `controller.image`, `daemon.pin`, `host.ports` and `egress.open`, read-only: it creates nothing, and fails with
+`check` runs the same checks plus `controller.image`, `controller.claude-version`, `daemon.pin`, `host.ports` and `egress.open`, read-only: it creates nothing, and fails with
 "run warden init" if a directory or the state file is missing. It writes nothing.
 
 `state.json` (0600, written atomically) holds:
@@ -127,13 +128,15 @@ Order:
    - First (phase 1b) a `y/N` for each runtime and for each chosen runtime's package registry
      (`docs/phase-1b.md`). Each runtime's default is `y` (`[Y/n]`) if the usable reference build
      record (below) has it, otherwise `N`; the registry questions default to `N` as before.
-   - **Reuse**: if the record matches the chosen runtimes and is still usable, `init` prints
-     `✓ controller image <ID> (reference build of <date>, runtimes: <names or none>)` and uses it.
-     Nothing is built.
+   - **Reuse**: if the record matches the chosen runtimes and the channel's current Claude Code
+     version, and is still usable, `init` prints `✓ controller image <ID> (reference build of
+     <date>, Claude Code <version>, runtimes: <names or none>)` and uses it. Nothing is built. If the
+     version lookup fails, a record that matches otherwise is still reused, with one warning line
+     (`couldn't check for a newer Claude Code: <error>`): freshness isn't a security check.
    - **Build** otherwise: requires `docker buildx version` to succeed, run with the build's own
      Docker config (below); if it doesn't, `init` prints the install hint and exits 1, writing
-     nothing. Then one line naming the Claude Code version, the base image digest, the Debian
-     packages and the runtimes, all parsed from the generated Dockerfile; the exact build command;
+     nothing. Then one line naming the Claude Code version and channel (looked up, see "Claude Code
+     version" below), the base image digest, the Debian packages and the runtimes; the exact build command;
      and `Build it now? [y/N]`. Anything but `y`, or a failed build, exits 1 with nothing written
      and the fix: run `warden init` again.
    - **The build**: the Dockerfile compiled into the binary (`go:embed` of
@@ -156,12 +159,13 @@ Order:
      only for a container with no entrypoint, and every container Warden runs sets one
      (`compose.Validate` requires it), so the `Cmd` never runs. The live test proves it.
    - **The reference build record**: after a build passes the contract check, `<state>/reference-image.json`
-     (0600, atomic) holds `{image_id, dockerfile_sha256, built_at}`. A later guided `init` reuses it
-     only if the image is still local, passes the contract check, and
-     `dockerfile_sha256` equals the embedded Dockerfile's. A Docker label can't serve: anyone with
+     (0600, atomic) holds `{image_id, dockerfile_sha256, claude_version, claude_channel, built_at}`.
+     A later guided `init` reuses it only if the image is still local, passes the contract check,
+     `dockerfile_sha256` equals the embedded Dockerfile's, and `claude_channel` is the configured one. A Docker label can't serve: anyone with
      Docker access can set one. The state directory is never mounted.
    - **The tag** (for people only): after the record is written, `docker tag <ID>
-     warden-controller:<first 12 hex of dockerfile_sha256>`, so `docker images` names the build.
+     warden-controller:<claude_version>-<first 12 hex of dockerfile_sha256>`, so `docker images`
+     names the build and its Claude Code version.
      Warden never reads the tag: reuse, the config and every check go by the recorded ID, since
      anyone with Docker access can move a tag. A failed `docker tag` is one warning line and
      changes nothing else. Older tags are left in place.
@@ -274,6 +278,7 @@ no special privileges and no network:
     "workspace": "/home/alice/code/myrepo",
     "remote_control_name": "warden",
     "max_sessions": 2,
+    "claude_channel": "stable",
     "resources": { "memory_mb": 1536, "cpus": 1.5, "pids": 512 }
   }
 }
@@ -308,6 +313,9 @@ Validation (each rule has a failing test):
 - `remote_control_name` must match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`: it is the argument after
   `claude remote-control --name`, so it never starts with `-` (a flag) or `.`. It names the server in
   the Claude app, not its sessions;
+- `claude_channel` is optional, `stable` (the default) or `latest`: which Claude Code release a
+  build installs ("Reference controller image"). `stable` is typically about a week old and skips
+  releases with major regressions; `latest` is every release as it ships;
 - `max_sessions` is optional, 1 to 8, default 2: how many Claude Code sessions run at once, the one
   the server starts in `/workspace` included (seen on a real server: "2 of 2"). They share the
   container's `resources` and the user's Claude plan limits;
@@ -585,6 +593,7 @@ shown in check details and recorded in state; only the engine version can warn.
 |---|---|---|
 | daemon.reachable | The configured socket answers | fail |
 | controller.image | On `check`/`up` (phase 1b): `controller.image` is local and passes the controller image contract, the same check the guided `init` runs. Not on `init`, whose example config holds a placeholder image | fail |
+| controller.claude-version | On `check`/`up` (an update notice, decided in review): when `controller.image` is the recorded reference build, its Claude Code version equals the configured channel's current one, from the lookup in "Reference controller image". Passes with "Claude Code <version> (<channel>), up to date", or "not Warden's reference build; not checked" for any other image. Never fails: it says nothing about the sandbox | warn: "Claude Code <new> (<channel>) is available; the image has <old>", with the fix: run `warden build`, then `warden up`. Also warn, with the error, when the lookup fails |
 | daemon.mode | `SecurityOptions` has no `name=rootless` and no `name=userns` | fail: "not supported in v1" |
 | daemon.cgroup | `CgroupVersion` is `2` | fail |
 | daemon.seccomp | `SecurityOptions` has `name=seccomp` | fail |
@@ -695,17 +704,51 @@ running the official installer at build time (alternative B), to keep a standard
 
 Precisely (decided in the M5 review):
 
-- **Version:** the `stable` channel (today 2.1.309), not `latest`.
-- **Claude Code** comes from `https://downloads.claude.ai/claude-code-releases/<version>/<platform>/claude`
-  (the URL `install.sh` uses), through `ADD --checksum=sha256:<hex> --chmod=0755`, to
-  `/usr/local/bin/claude`, owned by root. The version and one checksum per architecture (`linux-x64`,
-  `linux-arm64`, from that version's `manifest.json`) are literals in the Dockerfile, so a build
-  never trusts a manifest it fetched. One stage per architecture, selected by BuildKit's
-  `TARGETARCH`; no `# syntax=` line, since that would pull a frontend image. Building needs BuildKit, which
-  `docker build` uses only when the buildx plugin is installed (`docker-buildx` for Debian and
-  Ubuntu's `docker.io`, `docker-buildx-plugin` for Docker's `docker-ce`); the legacy builder has no
-  `ADD --checksum`, `ADD --chmod` or `TARGETARCH`. Warden itself doesn't need buildx. Updating means
-  changing the version and both checksums and rebuilding.
+- **Claude Code version** (changed after the first live runs: the newest release, verified, instead
+  of a pinned one; Claude Code releases too often to pin by hand). Warden builds the newest release
+  of a channel, `stable` by default (`controller.claude_channel`, below).
+  - **Lookup**: before a build, Warden reads `https://downloads.claude.ai/claude-code-releases/<channel>`
+    over HTTPS (10 s; Go's standard client, ignoring proxy environment variables; the first HTTP request
+    the `warden` binary makes on the host). The body must be exactly a version, `^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}\n?$`; anything else, or a
+    failure, means no build. It is passed to the build as `--build-arg CLAUDE_VERSION=<version>` and
+    named in the build summary.
+  - **Verification**, in a build stage of its own (`claude-verify`) that the final image never
+    inherits from:
+    - Anthropic's release signing key, `https://downloads.claude.ai/keys/claude-code.asc`, through
+      `ADD --checksum=sha256:<hex>`, a literal in the Dockerfile; the stage also requires its
+      fingerprint to be `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`, the one Claude Code's
+      documentation publishes.
+    - `<version>/manifest.json`, `<version>/manifest.json.sig` and `<version>/<platform>/claude`
+      through plain `ADD` (their checksums can't be literals). `gpgv` checks the detached signature
+      against that key only; then `sha256sum` checks the binary against
+      `platforms.<platform>.checksum` in the manifest. Any failure fails the build. `gpg`, `gpgv`
+      and the JSON parsing run in this stage only; the apt packages they need are not in the final
+      image.
+    - The final image copies the verified binary to `/usr/local/bin/claude`, owned by root, 0755.
+  - What this changes: a build no longer installs a version someone reviewed, and two builds can
+    get different versions. The build record and the summary name the version, `docker images`
+    shows the tag, and the config still pins the image ID, so a change is visible, never silent.
+  - No `# syntax=` line, since that would pull a frontend image. Building needs BuildKit, which
+    `docker build` uses only when the buildx plugin is installed (`docker-buildx` for Debian and
+    Ubuntu's `docker.io`, `docker-buildx-plugin` for Docker's `docker-ce`); the legacy builder has no
+    `ADD --checksum`, `ADD --chmod` or `TARGETARCH`. Warden itself doesn't need buildx.
+- **Update notices**: `check` and `up` run `controller.claude-version` (see "Checks"); `up`
+  prints its warning on stderr before the compose file, and goes on. It is the only check that uses
+  the network from the host besides the canary.
+- **`warden build`** rebuilds without deleting the config. It needs the config and the pin, runs
+  guided `init`'s step 6 against them (the runtime and registry questions with the record's
+  defaults, the lookup, the summary and `Build it now? [y/N]`, or "already up to date" when the
+  record matches and is usable), then prints the config with a diff (`controller.image`, and any
+  registry hosts added) and asks `Write it? [y/N]`. Anything but `y` writes nothing; the built image
+  and its record stay. It changes nothing in Docker except the build and the tag: `warden up`
+  starts the new image, and its own diff shows the new ID. It needs a terminal.
+- **Tests** for the version: the lookup accepts exactly the version pattern (each malformed body,
+  an HTTP error and a timeout refuse to build); the build arguments; reuse and the warning when the
+  lookup fails; `warden build`'s diff, `n` writing nothing, and "already up to date"; `controller.claude-version`
+  passing, warning for a newer version and for a failed lookup, and not checking a non-reference
+  image. The live build
+  test (`WARDEN_E2E_BUILD=1`) then requires `claude --version` in the built image to report the
+  looked-up version, and a build with a wrong key checksum or a corrupted manifest signature to fail.
 - **No `curl` or installer script** in the image; `ca-certificates`, `git`, `ripgrep`, `less`,
   `procps` and `libatomic1` from Debian, with the apt lists removed.
 - **`ENV HOME=/home/agent DISABLE_AUTOUPDATER=1`** (Warden sets `DISABLE_AUTOUPDATER` too; the image
@@ -718,7 +761,9 @@ Precisely (decided in the M5 review):
 - **A contract test** (`images/images_test.go`, standard library only) parses the Dockerfile and
   requires each rule above: the base pinned by digest, no `USER root` or `USER 0`, a final non-root
   `USER`, no firewall tools (`iptables`, `nft`, `ufw`), no `sudo`, `setcap` or setuid, no `curl` or
-  `install.sh`, versioned download URLs with a checksum each, Claude Code outside `/home`, `HOME`,
+  `install.sh`, a checksum on every `ADD` except the three `claude-verify` downloads above, the
+  pinned key checksum and fingerprint, no stage that inherits from `claude-verify`, Claude Code
+  outside `/home`, `HOME`,
   `WORKDIR`, `DISABLE_AUTOUPDATER`, and no `ENTRYPOINT`.
 - **Live test** (`TestControllerImage`): if `CONTROLLER_IMAGE` is given to `scripts/e2e.sh` (an image
   ID or digest; it must be local, nothing is built or pulled), the image's config must have a

@@ -31,7 +31,7 @@ Decided in review (2026-12-16):
 | Reset | Back to `api.anthropic.com` and `platform.claude.com` only, egress closed |
 | Anthropic hosts | `warden egress remove` refuses them |
 | Rust | rustup, the Rust project's recommended installer, pinned |
-| Changing runtimes later | Run the guided `init` again; no separate command |
+| Changing runtimes later | `warden build` (asks the runtime questions again); was: run the guided `init` again |
 | Image size | No warning |
 | Port binding | `127.0.0.1` only, for every user |
 | Port URLs | Printed as `http://warden.localhost:<host_port>`, so the agent's page doesn't share `localhost` cookies, with a reminder that the page runs outside the sandbox |
@@ -165,7 +165,8 @@ the recorded build or builds:
    appended.
 4. The contract check runs on the final image, whose ID goes into `controller.image`.
 
-Changing the runtimes later means running the guided `init` again (delete `config.json` first;
+Changing the runtimes later means running `warden build` (changed after the first live runs; it
+asks the runtime questions again). Before that: running the guided `init` again (delete `config.json` first;
 decided in review: no separate command).
 
 ### Contract check on every `check` and `up`
