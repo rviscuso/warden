@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,6 +53,11 @@ type Env struct {
 	Stdout, Stderr io.Writer
 	Now            func() time.Time
 	Sleep          func(time.Duration)
+	// StdoutTerminal: Stdout is a terminal, so a link may be an OSC 8
+	// hyperlink.
+	StdoutTerminal bool
+	// StdinTerminal: Stdin is a terminal, so up may ask to sign in.
+	StdinTerminal bool
 	// Interruptible returns a context that SIGINT or SIGTERM cancels. up uses
 	// it from the apply on, in place of Ctx, so an interrupt stops what was
 	// started instead of leaving it running unverified. nil: Ctx throughout.
@@ -232,11 +236,23 @@ func writeAtomic(path string, data []byte) error {
 // confirmed reads one line and accepts exactly "y" (surrounding spaces
 // ignored). EOF or anything else is a no.
 func confirmed(r io.Reader) bool {
-	line, err := bufio.NewReader(r).ReadString('\n')
-	if err != nil && line == "" {
-		return false
+	// One byte at a time: a buffered reader would take the answers to
+	// later questions with it.
+	var line []byte
+	b := make([]byte, 1)
+	for len(line) < 256 {
+		n, err := r.Read(b)
+		if n == 1 {
+			if b[0] == '\n' {
+				break
+			}
+			line = append(line, b[0])
+		}
+		if err != nil {
+			break
+		}
 	}
-	return strings.TrimSpace(line) == "y"
+	return strings.TrimSpace(string(line)) == "y"
 }
 
 // ComposeFile is where up writes the applied compose file.
@@ -244,7 +260,7 @@ func ComposeFile(d paths.Dirs) string { return filepath.Join(d.ComposeDir(), "wa
 
 // Up generates the compose file, shows it with a diff against the last
 // applied one, and on "y" starts the proxy and the controller, verifies
-// them and reads the Remote Control URL.
+// them, and reports the session (and its link, if the log shows one).
 func Up(env Env) error {
 	s, err := open(env, true)
 	if err != nil {
@@ -255,40 +271,14 @@ func Up(env Env) error {
 			"a post-start verification failed; its stopped containers are kept as evidence")
 	}
 	env, cfg := s.env, s.cfg
-	exe, err := env.Executable()
-	if err != nil {
-		return fmt.Errorf("cannot find the running warden binary: %w", err)
-	}
-	ws, err := mounts.ValidateWorkspace(cfg.Controller.Workspace, mounts.Policy{
-		UID: env.UID, Home: env.Home, WardenDirs: []string{env.Dirs.Config, env.Dirs.State, env.Dirs.Share},
-		Socket: cfg.Docker.Socket, Binary: exe, SystemDirs: env.SystemDirs,
-	})
-	if err != nil {
-		return fail("point controller.workspace at the repository directory itself, owned by you", "workspace: %v", err)
-	}
-	bin, err := wardenbin.Find(exe, env.Dirs.BinDir(), env.UID, env.GOARCH)
+	p, mptcp, err := s.prepare()
 	if err != nil {
 		return err
 	}
-	home, err := agentHome(env.Dirs, env.UID)
-	if err != nil {
+	if err := s.requireLogin(p, mptcp); err != nil {
 		return err
 	}
-	mptcp, err := hardening.HostMPTCP(env.Root)
-	if err != nil {
-		return err
-	}
-	res := cfg.Controller.Resources
-	f, err := Project(Params{
-		UID: env.UID, GID: env.GID,
-		RuntimeImage: images.RuntimeImage, Binary: bin, Allow: cfg.Egress.Allow,
-		Image: cfg.Controller.Image, Workspace: ws, AgentHome: home,
-		RemoteControlName: cfg.Controller.RemoteControlName,
-		Resources:         hardening.Resources{MemoryMB: res.MemoryMB, CPUs: res.CPUs, Pids: res.PIDs},
-		Host:              hardening.Host{MPTCP: mptcp},
-		Ports:             cfg.Controller.Ports,
-		AllowAll:          cfg.Egress.AllowAll,
-	})
+	f, err := Project(p)
 	if err != nil {
 		return err
 	}
@@ -373,21 +363,7 @@ func Up(env Env) error {
 	}
 	printPorts(env.Stdout, ports)
 
-	sessionNote(env.Stdout, cfg.Controller.RemoteControlName)
-	return nil
-}
-
-// sessionNote says where Claude Code's session shows up. Warden can't read
-// the Remote Control URL: Docker's log driver keeps a line until its
-// newline, and Claude Code's full-screen interface never prints one. name
-// is the Remote Control name, or "" when the config couldn't be loaded.
-func sessionNote(w io.Writer, name string) {
-	session := "Its session"
-	if name != "" {
-		session = fmt.Sprintf("Its session %q", name)
-	}
-	fmt.Fprintf(w, "Claude Code is running. %s appears in the Claude app and at claude.ai/code.\n", session)
-	fmt.Fprintln(w, "Not there? Run warden attach to see Claude Code: on a first run it waits for you to log in.")
+	return s.reportSession(file, cfg.Controller.RemoteControlName)
 }
 
 // abort handles a failure after up -d was invoked and before verification
@@ -409,6 +385,49 @@ func (s *session) abort(file string, cause error) error {
 	}
 	return fail("run warden down to remove the stopped containers, then warden up again",
 		"up failed before verification: %v; what it started was stopped", cause)
+}
+
+// prepare is what up and warden login need before anything is shown: the
+// workspace through mount validation again, the verified binary copy, the
+// agent home, the host's MPTCP status, and from them the project's
+// parameters.
+func (s *session) prepare() (Params, hardening.MPTCP, error) {
+	env, cfg := s.env, s.cfg
+	exe, err := env.Executable()
+	if err != nil {
+		return Params{}, 0, fmt.Errorf("cannot find the running warden binary: %w", err)
+	}
+	ws, err := mounts.ValidateWorkspace(cfg.Controller.Workspace, mounts.Policy{
+		UID: env.UID, Home: env.Home, WardenDirs: []string{env.Dirs.Config, env.Dirs.State, env.Dirs.Share},
+		Socket: cfg.Docker.Socket, Binary: exe, SystemDirs: env.SystemDirs,
+	})
+	if err != nil {
+		return Params{}, 0, fail("point controller.workspace at the repository directory itself, owned by you", "workspace: %v", err)
+	}
+	bin, err := wardenbin.Find(exe, env.Dirs.BinDir(), env.UID, env.GOARCH)
+	if err != nil {
+		return Params{}, 0, err
+	}
+	home, err := agentHome(env.Dirs, env.UID)
+	if err != nil {
+		return Params{}, 0, err
+	}
+	mptcp, err := hardening.HostMPTCP(env.Root)
+	if err != nil {
+		return Params{}, 0, err
+	}
+	res := cfg.Controller.Resources
+	return Params{
+		UID: env.UID, GID: env.GID,
+		RuntimeImage: images.RuntimeImage, Binary: bin, Allow: cfg.Egress.Allow,
+		Image: cfg.Controller.Image, Workspace: ws, AgentHome: home,
+		RemoteControlName: cfg.Controller.RemoteControlName,
+		MaxSessions:       cfg.Controller.Sessions(),
+		Resources:         hardening.Resources{MemoryMB: res.MemoryMB, CPUs: res.CPUs, Pids: res.PIDs},
+		Host:              hardening.Host{MPTCP: mptcp},
+		Ports:             cfg.Controller.Ports,
+		AllowAll:          cfg.Egress.AllowAll,
+	}, mptcp, nil
 }
 
 // agentHome creates <share>/agents/controller (and agents/), 0700, or
@@ -527,6 +546,9 @@ type StatusReport struct {
 	Ports []PortURL `json:"ports,omitempty"`
 	// EgressOpen: the running proxy was started with --allow-all.
 	EgressOpen bool `json:"egress_open,omitempty"`
+	// SessionLink is the start session's link, read from the log as up
+	// reads it, while the controller up started runs with no incident.
+	SessionLink string `json:"session_link,omitempty"`
 }
 
 // Status reports the pin and both containers.
@@ -559,6 +581,10 @@ func Status(env Env, jsonOut bool) error {
 			return err
 		}
 	}
+	sessionUp := len(rep.Containers) == 2 && rep.Containers[1].Recorded && rep.Containers[1].State == "running" && rep.Incident == ""
+	if sessionUp {
+		rep.SessionLink = s.sessionLink()
+	}
 	if jsonOut {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
@@ -586,13 +612,14 @@ func Status(env Env, jsonOut bool) error {
 	if rep.Incident != "" {
 		fmt.Fprintf(env.Stdout, "\nIncident: a post-start verification failed; the stopped containers are kept. Evidence: %s\nInspect them, then run warden down.\n", rep.Incident)
 	}
-	if len(rep.Containers) == 2 && rep.Containers[1].Recorded && rep.Containers[1].State == "running" && rep.Incident == "" {
+	if sessionUp {
 		name := ""
 		if s.cfg != nil {
 			name = s.cfg.Controller.RemoteControlName
 		}
 		fmt.Fprintln(env.Stdout)
-		sessionNote(env.Stdout, name)
+		sessionLine(env.Stdout, name)
+		printSessionLink(env.Stdout, rep.SessionLink, env.StdoutTerminal)
 	}
 	return nil
 }
@@ -635,12 +662,12 @@ func Logs(env Env, which string, n int) error {
 		return err
 	}
 	// A container's log is untrusted output on its way to the user's
-	// terminal (DESIGN.md, section 2). The controller's is a TTY log: its
-	// escape sequences are removed whole first, so what termsafe then drops
+	// terminal (DESIGN.md, section 2). The controller's can carry escape
+	// sequences the agent printed: they are removed whole first, so what termsafe then drops
 	// is only what was left over, not the ESC of every colour code.
 	text := string(out)
 	if name == ControllerName {
-		text = StripTerminal(strings.ReplaceAll(text, "\r\n", "\n")) // a TTY ends lines with CR LF
+		text = StripTerminal(strings.ReplaceAll(text, "\r\n", "\n")) // as from a terminal: CR LF
 	}
 	io.WriteString(env.Stdout, termsafe.String(text))
 	io.WriteString(env.Stderr, termsafe.String(string(errOut)))

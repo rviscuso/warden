@@ -34,6 +34,7 @@ func testParams() Params {
 		Workspace:         "/srv/repo",
 		AgentHome:         "/srv/share/warden/agents/controller",
 		RemoteControlName: "warden",
+		MaxSessions:       2,
 		Resources:         hardening.Resources{MemoryMB: 1536, CPUs: 1.5, Pids: 512},
 		Host:              hardening.Host{MPTCP: hardening.MPTCPPresent},
 	}
@@ -80,10 +81,11 @@ func TestProject(t *testing.T) {
 	if !f.Networks["sandbox"].Internal || f.Networks["sandbox"].Name != SandboxNet || f.Networks["egress"].Internal {
 		t.Errorf("networks %+v", f.Networks)
 	}
-	if strings.Join(c.Entrypoint, " ") != "claude" || strings.Join(c.Command, " ") != "--remote-control warden" {
+	if strings.Join(c.Entrypoint, " ") != "claude" || strings.Join(c.Command, " ") != "remote-control --name warden --spawn=worktree --capacity 2" {
 		t.Errorf("controller command %v %v", c.Entrypoint, c.Command)
 	}
-	if !c.TTY || !c.StdinOpen || strings.Join(c.DependsOn, ",") != "proxy" {
+	// No terminal: an unanswered question ends the server (fail closed).
+	if c.TTY || c.StdinOpen || strings.Join(c.DependsOn, ",") != "proxy" {
 		t.Errorf("controller tty %v stdin %v depends %v", c.TTY, c.StdinOpen, c.DependsOn)
 	}
 	want := []compose.Bind{
@@ -98,7 +100,7 @@ func TestProject(t *testing.T) {
 			t.Error("the warden binary is mounted into the controller")
 		}
 	}
-	if !reflect.DeepEqual(c.Environment, Environment()) || c.Environment["HTTPS_PROXY"] != "http://warden-proxy:3128" ||
+	if !reflect.DeepEqual(c.Environment, Environment(ProxyName)) || c.Environment["HTTPS_PROXY"] != "http://warden-proxy:3128" ||
 		c.Environment["https_proxy"] != c.Environment["HTTPS_PROXY"] {
 		t.Errorf("controller env %v", c.Environment)
 	}
@@ -116,8 +118,8 @@ func TestEnvironmentFixed(t *testing.T) {
 		"CLAUDE_CONFIG_DIR": "/home/agent/.claude", "DISABLE_AUTOUPDATER": "1",
 		"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
 	}
-	if !reflect.DeepEqual(Environment(), want) {
-		t.Fatalf("Environment() = %v", Environment())
+	if !reflect.DeepEqual(Environment(ProxyName), want) {
+		t.Fatalf("Environment(ProxyName) = %v", Environment(ProxyName))
 	}
 }
 
@@ -128,6 +130,9 @@ func TestProjectRefuses(t *testing.T) {
 		"relative home":      func(p *Params) { p.AgentHome = "agents/controller" },
 		"no binary":          func(p *Params) { p.Binary = "" },
 		"no name":            func(p *Params) { p.RemoteControlName = "" },
+		"flag name":          func(p *Params) { p.RemoteControlName = "--help" },
+		"no sessions":        func(p *Params) { p.MaxSessions = 0 },
+		"too many sessions":  func(p *Params) { p.MaxSessions = 9 },
 		"root":               func(p *Params) { p.UID = 0 },
 		"no allowlist":       func(p *Params) { p.Allow = nil },
 		"no resources":       func(p *Params) { p.Resources = hardening.Resources{} },

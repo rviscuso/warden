@@ -1,6 +1,6 @@
 // Package controller runs Warden's sandbox: it generates the compose
 // project (the egress proxy and the controller), and implements up, down,
-// status, logs and attach, and post-start verification. See
+// login, status and logs, and post-start verification. See
 // docs/phase-1.md, "Controller".
 package controller
 
@@ -91,10 +91,12 @@ func ProxyService(p ProxyParams) (compose.Service, error) {
 	return s, nil
 }
 
-// Environment is the controller's environment: fixed, not configurable.
-// HTTPS_PROXY and https_proxy are both set because some tools read only one.
-func Environment() map[string]string {
-	proxy := "http://" + ProxyName + ":" + ProxyPort
+// Environment is the controller's environment: fixed, not configurable,
+// with proxyName the container name of its project's proxy (ProxyName, or
+// LoginProxyName for warden login). HTTPS_PROXY and https_proxy are both
+// set because some tools read only one.
+func Environment(proxyName string) map[string]string {
+	proxy := "http://" + proxyName + ":" + ProxyPort
 	return map[string]string{
 		"HTTPS_PROXY":                 proxy,
 		"https_proxy":                 proxy,
@@ -117,10 +119,25 @@ type Params struct {
 	Workspace         string
 	AgentHome         string
 	RemoteControlName string
+	MaxSessions       int // controller.max_sessions, the start session included
 	Resources         hardening.Resources
 	Host              hardening.Host
 	Ports             []config.Port // controller.ports, published by the proxy
 	AllowAll          bool          // egress.allow_all: the proxy allows any public host
+}
+
+// ServerCommand is the controller's command after its entrypoint, claude:
+// a Remote Control server named name, each session after the first in its
+// own git worktree, at most sessions at once. warden login runs the same,
+// so Claude Code asks its questions about exactly this server.
+func ServerCommand(name string, sessions int) ([]string, error) {
+	if config.ValidateRemoteControlName(name) != nil {
+		return nil, fmt.Errorf("controller: remote_control_name %q is not valid", name)
+	}
+	if sessions < config.MinSessions || sessions > config.MaxSessions {
+		return nil, fmt.Errorf("controller: max_sessions %d is not between %d and %d", sessions, config.MinSessions, config.MaxSessions)
+	}
+	return []string{"remote-control", "--name", name, "--spawn=worktree", "--capacity", strconv.Itoa(sessions)}, nil
 }
 
 // Project builds up's compose project.
@@ -130,8 +147,9 @@ func Project(p Params) (compose.File, error) {
 			return compose.File{}, fmt.Errorf("controller: %s %q must be an absolute, clean path", name, path)
 		}
 	}
-	if p.RemoteControlName == "" {
-		return compose.File{}, errors.New("controller: remote_control_name is empty")
+	command, err := ServerCommand(p.RemoteControlName, p.MaxSessions)
+	if err != nil {
+		return compose.File{}, err
 	}
 	proxy, err := ProxyService(ProxyParams{
 		UID: p.UID, GID: p.GID, ContainerName: ProxyName,
@@ -154,16 +172,14 @@ func Project(p Params) (compose.File, error) {
 				ContainerName: ControllerName,
 				Image:         p.Image,
 				Entrypoint:    []string{"claude"},
-				Command:       []string{"--remote-control", p.RemoteControlName},
-				Environment:   Environment(),
+				Command:       command,
+				Environment:   Environment(ProxyName),
 				Networks:      []string{"sandbox"},
 				Volumes: []compose.Bind{
 					compose.BindMount(p.Workspace, WorkspaceTarget, false),
 					compose.BindMount(p.AgentHome, HomeTarget, false),
 				},
 				DependsOn: []string{"proxy"},
-				TTY:       true,
-				StdinOpen: true,
 			},
 		},
 		Networks: map[string]compose.Network{

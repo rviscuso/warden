@@ -23,6 +23,21 @@ import (
 // DefaultSocket is used when docker.socket is absent.
 const DefaultSocket = "/var/run/docker.sock"
 
+// Session bounds (docs/phase-1.md, controller.max_sessions).
+const (
+	MinSessions     = 1
+	MaxSessions     = 8
+	DefaultSessions = 2
+)
+
+// Sessions is controller.max_sessions, or DefaultSessions when it is unset.
+func (c Controller) Sessions() int {
+	if c.MaxSessions == nil {
+		return DefaultSessions
+	}
+	return *c.MaxSessions
+}
+
 // Resource bounds (docs/phase-1.md).
 const (
 	MinMemoryMB = 256
@@ -64,11 +79,15 @@ type Egress struct {
 
 // Controller describes the agent container.
 type Controller struct {
-	Image             string    `json:"image"`
-	Workspace         string    `json:"workspace"`
-	RemoteControlName string    `json:"remote_control_name"`
-	Resources         Resources `json:"resources"`
-	Ports             []Port    `json:"ports,omitempty"`
+	Image             string `json:"image"`
+	Workspace         string `json:"workspace"`
+	RemoteControlName string `json:"remote_control_name"`
+	// MaxSessions is how many Claude Code sessions run at once, the start
+	// session included. nil means DefaultSessions; an explicit value must be
+	// in range (0 is refused, not taken as the default).
+	MaxSessions *int      `json:"max_sessions,omitempty"`
+	Resources   Resources `json:"resources"`
+	Ports       []Port    `json:"ports,omitempty"`
 }
 
 // Port is one declared controller port (docs/phase-1b.md, "Declared
@@ -173,6 +192,9 @@ func (c *Config) Validate() error {
 		add("controller.workspace", fmt.Errorf("must be an absolute path, got %q", c.Controller.Workspace))
 	}
 	add("controller.remote_control_name", ValidateRemoteControlName(c.Controller.RemoteControlName))
+	if n := c.Controller.MaxSessions; n != nil && (*n < MinSessions || *n > MaxSessions) {
+		add("controller.max_sessions", fmt.Errorf("must be between %d and %d, got %d", MinSessions, MaxSessions, *n))
+	}
 
 	r := c.Controller.Resources
 	if r.MemoryMB < MinMemoryMB || r.MemoryMB > MaxMemoryMB {
@@ -211,7 +233,7 @@ func (c *Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-// remoteControlName: it becomes the argument after "claude --remote-control",
+// remoteControlName: it becomes the argument after "claude remote-control --name",
 // so it must not start with "-", where it would be read as a flag
 // ("--dangerously-skip-permissions" matched the old pattern), or with ".".
 var remoteControlName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)

@@ -6,9 +6,11 @@ import (
 	"strings"
 )
 
-// The controller runs with a TTY, so its log is full of terminal escape
-// sequences. warden logs controller removes them whole with StripTerminal
-// before termsafe drops whatever control characters are left.
+// The controller's log is written by Claude Code, which the agent controls.
+// The server prints plain lines with no terminal, but nothing stops the agent
+// from printing escape sequences: warden logs controller and the session
+// report remove them whole with StripTerminal before termsafe drops whatever
+// control characters are left.
 
 var (
 	// OSC sequences: ESC ] ... terminated by BEL or ESC \. For OSC 8
@@ -23,7 +25,7 @@ var (
 	escSeq = regexp.MustCompile(`\x1b[@-Z\\-_]`)
 )
 
-// StripTerminal removes terminal escape sequences from a TTY log, keeping
+// StripTerminal removes terminal escape sequences from a log, keeping
 // OSC 8 hyperlink targets, and turns carriage returns into newlines.
 func StripTerminal(s string) string {
 	s = oscSeq.ReplaceAllStringFunc(s, func(m string) string {
@@ -52,3 +54,13 @@ func StripTerminal(s string) string {
 	s = escSeq.ReplaceAllString(s, "")
 	return strings.ReplaceAll(s, "\r", "\n")
 }
+
+// TerminalReset turns off the terminal modes a full-screen program such as
+// Claude Code switches on. warden login writes it after each time Claude
+// Code had the terminal: Ctrl-C can end it before it switches them off, and
+// the terminal then prints garbage for each mouse move and focus change.
+// Each sequence is ignored by a terminal that doesn't use it.
+const TerminalReset = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l" + // mouse reporting
+	"\x1b[?1004l" + // focus reporting
+	"\x1b[?2004l" + // bracketed paste
+	"\x1b[?25h" // show the cursor

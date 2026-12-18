@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rviscuso/warden/images"
 	"github.com/rviscuso/warden/internal/checks/checkstest"
@@ -21,9 +22,15 @@ import (
 var (
 	proxyID      = strings.Repeat("1", 64)
 	controllerID = strings.Repeat("2", 64)
+	// sessionLink is the start session's link in the scripted controller log.
+	sessionLink = "https://claude.ai/code/session_01Abc?from=cli"
+	// serverLog is what a server prints with no terminal: plain stamped lines.
+	serverLog = "[2026-11-01T12:00:00.000Z] Serving /workspace · Spawn mode: worktree · Max concurrent sessions: 2 · Environment ID: env_01X\n" +
+		"[2026-11-01T12:00:00.010Z] Code anywhere with the Claude mobile app or https://claude.ai/code?environment=env_01X\n" +
+		"[2026-11-01T12:00:01.000Z] Connected · " + sessionLink + "\n"
 	// sessionNote is what up and status print once Warden's controller runs.
-	sessionNote = "Claude Code is running. Its session \"warden\" appears in the Claude app and at claude.ai/code.\n" +
-		"Not there? Run warden attach to see Claude Code: on a first run it waits for you to log in.\n"
+	sessionNote = "Claude Code is running as \"warden\". Start or open its sessions in the Claude app or at claude.ai/code.\n" +
+		"Session: " + sessionLink + "\n"
 )
 
 func (h *host) composeFile() string { return filepath.Join(h.stateDir(), "compose", "warden.json") }
@@ -71,6 +78,28 @@ func (h *host) scriptUp() {
 		dockertest.Response{Stdout: proxyID + "\n" + controllerID + "\n"})
 	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-proxy"}, dockertest.Response{Stdout: "true 600\n"})
 	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-controller"}, dockertest.Response{Stdout: "true 700\n"})
+	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", controllerID}, dockertest.Response{Stdout: "true 700\n"})
+	h.fake.On([]string{"logs", "--tail", "200", "warden-controller"}, dockertest.Response{Stdout: serverLog})
+	h.signedIn(true)
+	h.fake.On([]string{"compose", "-p", "warden-login", "down"}, dockertest.Response{})
+}
+
+// loginArgs is compose run of the sign-in service.
+func (h *host) loginArgs(terminal bool, args ...string) []string {
+	a := []string{"compose", "-p", "warden-login", "-f", filepath.Join(h.stateDir(), "compose", "warden-login.json"), "run", "--rm"}
+	if !terminal {
+		a = append(a, "-T")
+	}
+	return append(append(a, "login"), args...)
+}
+
+// signedIn scripts the login check: claude auth status.
+func (h *host) signedIn(yes bool) {
+	if yes {
+		h.fake.On(h.loginArgs(false, "auth", "status"), dockertest.Response{Stdout: `{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty"}`})
+		return
+	}
+	h.fake.On(h.loginArgs(false, "auth", "status"), dockertest.Response{ExitCode: 1, Stdout: `{"loggedIn": false, "authMethod": "none"}`})
 }
 
 func (h *host) called(args ...string) bool { return h.fake.Called(args) }
@@ -97,10 +126,9 @@ func TestUpFirstApply(t *testing.T) {
 			t.Errorf("stdout lacks %q:\n%s", want, r.stdout)
 		}
 	}
-	for _, c := range h.fake.Calls {
-		if c[0] == "logs" && c[len(c)-1] == "warden-controller" {
-			t.Errorf("up read the controller's log: %v", c)
-		}
+	// After the wait, the recorded controller must still run.
+	if !h.called("inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", controllerID) {
+		t.Error("up didn't check that Claude Code still runs")
 	}
 	if !strings.Contains(r.stderr, "Apply? [y/N] ") {
 		t.Errorf("stderr %q", r.stderr)
@@ -471,11 +499,9 @@ func TestUpMPTCPUnknownFailsClosed(t *testing.T) {
 	}
 }
 
-// TestStatusFindsURLAfterLogin: up found no URL (not logged in yet); after
-// the login, status finds it in the log since the container started and
-// records it.
-// TestStatusSessionNote: the note only while the controller up started is
-// running, and status never reads the log.
+// TestStatusSessionNote: the session line and link only while the
+// controller up started runs; status reads the log only then. The JSON
+// carries the link.
 func TestStatusSessionNote(t *testing.T) {
 	h := upHost(t)
 	h.run("up")
@@ -484,19 +510,61 @@ func TestStatusSessionNote(t *testing.T) {
 	if r := h.run("status"); r.code != ExitOK || !strings.HasSuffix(r.stdout, "\n\n"+sessionNote) {
 		t.Errorf("%d\n%s", r.code, r.stdout)
 	}
+	if r := h.run("status", "--json"); r.code != ExitOK || !strings.Contains(r.stdout, `"session_link": "`+sessionLink+`"`) {
+		t.Errorf("json: %d\n%s", r.code, r.stdout)
+	}
 	for name, ctl := range map[string]string{
 		"other ID": inspectJSON(strings.Repeat("3", 64), "running", "sha256:x"),
 		"stopped":  inspectJSON(controllerID, "exited", "sha256:x"),
 	} {
 		h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: ctl})
-		if r := h.run("status"); r.code != ExitOK || strings.Contains(r.stdout, "Claude Code is running") {
+		h.fake.Calls = nil
+		if r := h.run("status"); r.code != ExitOK || strings.Contains(r.stdout, "Claude Code is running") || strings.Contains(r.stdout, "Session:") {
 			t.Errorf("%s: %d\n%s", name, r.code, r.stdout)
 		}
-	}
-	for _, c := range h.fake.Calls {
-		if c[0] == "logs" && c[len(c)-1] == "warden-controller" {
-			t.Errorf("status read the controller's log: %v", c)
+		if h.called("logs", "--tail", "200", "warden-controller") {
+			t.Errorf("%s: status read the log", name)
 		}
+	}
+}
+
+// up waits, then finds Claude Code gone: it shows the end of the log, stops
+// the project and names warden login. No incident is recorded.
+func TestUpClaudeCodeExited(t *testing.T) {
+	h := upHost(t)
+	var slept []time.Duration
+	h.envHook = func(e *env) { e.sleep = func(d time.Duration) { slept = append(slept, d) } }
+	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", controllerID}, dockertest.Response{Stdout: "false 0\n"})
+	h.fake.On([]string{"logs", "--tail", "20", "warden-controller"}, dockertest.Response{
+		Stderr: "Error: Workspace not trusted. Please run `claude` in /workspace first\x1b]0;x\x07\n",
+	})
+	r := h.run("up")
+	if r.code != ExitFail {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	for _, want := range []string{
+		"Claude Code exited. The end of its log:\nError: Workspace not trusted.",
+		"Claude Code exited after it started; the containers are stopped",
+		"fix: if the log asks for a login, for trust in /workspace or to enable Remote Control, run warden login; then warden down and warden up",
+	} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, r.stderr)
+		}
+	}
+	if strings.ContainsAny(r.stderr, "\x1b\x07") {
+		t.Error("the log reached the terminal unfiltered")
+	}
+	if strings.Contains(r.stdout, "Claude Code is running") {
+		t.Error("said it runs")
+	}
+	if !h.called("compose", "-p", "warden", "-f", h.composeFile(), "stop", "-t", "0") {
+		t.Error("didn't stop the project")
+	}
+	if len(slept) == 0 || slept[len(slept)-1] != controller.SessionWait {
+		t.Errorf("slept %v, want %v last", slept, controller.SessionWait)
+	}
+	if st := h.loadState(); st.Controller == nil || st.Controller.Incident != "" {
+		t.Fatalf("state %+v", st.Controller)
 	}
 }
 
@@ -691,111 +759,6 @@ func TestControllerErrorFixShownOnce(t *testing.T) {
 		!strings.Contains(r.stderr, "must be empty but contains .token_seed") ||
 		!strings.Contains(r.stderr, "\n  fix: rm -r "+paths.ShellQuote(dc)+" && warden init\n") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
-	}
-}
-
-// attachHost is a host where up ran, with Warden's controller running and
-// docker attach scripted to detach the way docker does (exit 1).
-func attachHost(t *testing.T) *host {
-	t.Helper()
-	h := upHost(t)
-	if r := h.run("up"); r.code != ExitOK {
-		t.Fatalf("up: %d\n%s", r.code, r.stderr)
-	}
-	h.tty = true
-	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
-	h.fake.On(attachArgs, dockertest.Response{Stdout: "claude's screen", Stderr: "read escape sequence\n", ExitCode: 1})
-	h.fake.On(runningArgs(controllerID), dockertest.Response{Stdout: "true 700\n"})
-	return h
-}
-
-var attachArgs = []string{"attach", "--detach-keys", "ctrl-p,ctrl-q", controllerID}
-
-func runningArgs(name string) []string {
-	return []string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", name}
-}
-
-func TestAttach(t *testing.T) {
-	h := attachHost(t)
-	r := h.run("attach")
-	if r.code != ExitOK || r.stdout != "claude's screen"+controller.TerminalReset {
-		t.Fatalf("%d %q\n%s", r.code, r.stdout, r.stderr)
-	}
-	for _, want := range []string{"Detach with Ctrl-P then Ctrl-Q", "Don't press Ctrl-C", "Detached. Claude Code is still running."} {
-		if !strings.Contains(r.stderr, want) {
-			t.Errorf("stderr lacks %q:\n%s", want, r.stderr)
-		}
-	}
-	// Each mode Claude Code turns on is turned off: mouse, focus, paste.
-	for _, mode := range []string{"1000", "1002", "1003", "1006", "1004", "2004"} {
-		if !strings.Contains(controller.TerminalReset, "\x1b[?"+mode+"l") {
-			t.Errorf("mode %s not reset", mode)
-		}
-	}
-}
-
-func TestAttachControllerStopped(t *testing.T) {
-	h := attachHost(t)
-	h.fake.On(runningArgs(controllerID), dockertest.Response{Stdout: "false 0\n"})
-	r := h.run("attach")
-	if r.code != ExitFail || !strings.Contains(r.stderr, "warden-controller stopped") || !strings.HasSuffix(r.stdout, controller.TerminalReset) {
-		t.Fatalf("%d %q\n%s", r.code, r.stdout, r.stderr)
-	}
-}
-
-func TestAttachDockerFails(t *testing.T) {
-	h := attachHost(t)
-	h.fake.On(attachArgs, dockertest.Response{Err: errors.New("docker attach: killed")})
-	r := h.run("attach")
-	if r.code != ExitFail || !strings.Contains(r.stderr, "killed") || r.stdout != controller.TerminalReset {
-		t.Fatalf("%d %q\n%s", r.code, r.stdout, r.stderr)
-	}
-}
-
-// TestAttachRefuses: no terminal, no controller up started, or one that
-// isn't running: the terminal is never attached.
-func TestAttachRefuses(t *testing.T) {
-	cases := map[string]struct {
-		setup func(*host)
-		want  string
-	}{
-		"no terminal": {func(h *host) { h.tty = false }, "needs a terminal"},
-		"another container": {func(h *host) {
-			h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(strings.Repeat("3", 64), "running", "sha256:x")})
-		}, "is not the container warden up started"},
-		"stopped": {func(h *host) {
-			h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "exited", "sha256:x")})
-		}, "warden-controller is exited"},
-		"after down": {func(h *host) {
-			if r := h.run("down"); r.code != ExitOK {
-				h.t.Fatal(r.stderr)
-			}
-		}, "Warden's controller isn't running"},
-	}
-	for name, c := range cases {
-		h := attachHost(t)
-		c.setup(h)
-		r := h.run("attach")
-		if r.code != ExitFail || !strings.Contains(r.stderr, c.want) || h.called(attachArgs...) {
-			t.Errorf("%s: %d\n%s", name, r.code, r.stderr)
-		}
-	}
-	h := attachHost(t)
-	if r := h.run("attach", "x"); r.code != ExitUsage {
-		t.Errorf("an argument: %d", r.code)
-	}
-}
-
-func TestAttachRefusesDuringAnIncident(t *testing.T) {
-	h := upHost(t)
-	h.proc(701, 700, "claude", os.Getuid(), os.Getgid(), "00000000a80425fb") // fails verification
-	if r := h.run("up"); r.code != ExitFail {
-		t.Fatalf("up: %d", r.code)
-	}
-	h.tty = true
-	r := h.run("attach")
-	if r.code != ExitFail || !strings.Contains(r.stderr, "a post-start verification failed") || h.called(attachArgs...) {
-		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}
 }
 

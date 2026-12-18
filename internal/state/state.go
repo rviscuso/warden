@@ -42,8 +42,8 @@ type Controller struct {
 	ProxyID        string    `json:"proxy_id,omitempty"`
 	ControllerID   string    `json:"controller_id,omitempty"`
 	// RemoteControlURL and URLFoundAt were written by earlier versions,
-	// which read the URL from the controller's log. Warden no longer reads
-	// or writes them; they stay so an older state file still loads (unknown
+	// which stored the URL read from the controller's log. Warden reads the
+	// session link afresh each time now and never writes them; they stay so an older state file still loads (unknown
 	// fields are refused), and the next up drops them.
 	RemoteControlURL string     `json:"remote_control_url,omitempty"`
 	URLFoundAt       *time.Time `json:"url_found_at,omitempty"`
@@ -55,7 +55,7 @@ type Controller struct {
 var (
 	containerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// RemoteControlURL is what a Remote Control URL must look like before
-	// Warden stores or prints it: only URL characters after the fixed prefix,
+	// Warden prints it (the session link of up and status): only URL characters after the fixed prefix,
 	// and a bounded length. The URL comes from the controller's log, which the
 	// agent can write to, so nothing that could be a control character or the
 	// start of an escape sequence is accepted (DESIGN.md, section 2).
