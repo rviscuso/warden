@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,6 +56,8 @@ type Env struct {
 	// StdoutTerminal: Stdout is a terminal, so a link may be an OSC 8
 	// hyperlink.
 	StdoutTerminal bool
+	// StdinTerminal: Stdin is a terminal, so up may ask to sign in.
+	StdinTerminal bool
 	// Interruptible returns a context that SIGINT or SIGTERM cancels. up uses
 	// it from the apply on, in place of Ctx, so an interrupt stops what was
 	// started instead of leaving it running unverified. nil: Ctx throughout.
@@ -235,11 +236,23 @@ func writeAtomic(path string, data []byte) error {
 // confirmed reads one line and accepts exactly "y" (surrounding spaces
 // ignored). EOF or anything else is a no.
 func confirmed(r io.Reader) bool {
-	line, err := bufio.NewReader(r).ReadString('\n')
-	if err != nil && line == "" {
-		return false
+	// One byte at a time: a buffered reader would take the answers to
+	// later questions with it.
+	var line []byte
+	b := make([]byte, 1)
+	for len(line) < 256 {
+		n, err := r.Read(b)
+		if n == 1 {
+			if b[0] == '\n' {
+				break
+			}
+			line = append(line, b[0])
+		}
+		if err != nil {
+			break
+		}
 	}
-	return strings.TrimSpace(line) == "y"
+	return strings.TrimSpace(string(line)) == "y"
 }
 
 // ComposeFile is where up writes the applied compose file.
@@ -258,41 +271,14 @@ func Up(env Env) error {
 			"a post-start verification failed; its stopped containers are kept as evidence")
 	}
 	env, cfg := s.env, s.cfg
-	exe, err := env.Executable()
-	if err != nil {
-		return fmt.Errorf("cannot find the running warden binary: %w", err)
-	}
-	ws, err := mounts.ValidateWorkspace(cfg.Controller.Workspace, mounts.Policy{
-		UID: env.UID, Home: env.Home, WardenDirs: []string{env.Dirs.Config, env.Dirs.State, env.Dirs.Share},
-		Socket: cfg.Docker.Socket, Binary: exe, SystemDirs: env.SystemDirs,
-	})
-	if err != nil {
-		return fail("point controller.workspace at the repository directory itself, owned by you", "workspace: %v", err)
-	}
-	bin, err := wardenbin.Find(exe, env.Dirs.BinDir(), env.UID, env.GOARCH)
+	p, mptcp, err := s.prepare()
 	if err != nil {
 		return err
 	}
-	home, err := agentHome(env.Dirs, env.UID)
-	if err != nil {
+	if err := s.requireLogin(p, mptcp); err != nil {
 		return err
 	}
-	mptcp, err := hardening.HostMPTCP(env.Root)
-	if err != nil {
-		return err
-	}
-	res := cfg.Controller.Resources
-	f, err := Project(Params{
-		UID: env.UID, GID: env.GID,
-		RuntimeImage: images.RuntimeImage, Binary: bin, Allow: cfg.Egress.Allow,
-		Image: cfg.Controller.Image, Workspace: ws, AgentHome: home,
-		RemoteControlName: cfg.Controller.RemoteControlName,
-		MaxSessions:       cfg.Controller.Sessions(),
-		Resources:         hardening.Resources{MemoryMB: res.MemoryMB, CPUs: res.CPUs, Pids: res.PIDs},
-		Host:              hardening.Host{MPTCP: mptcp},
-		Ports:             cfg.Controller.Ports,
-		AllowAll:          cfg.Egress.AllowAll,
-	})
+	f, err := Project(p)
 	if err != nil {
 		return err
 	}
@@ -399,6 +385,49 @@ func (s *session) abort(file string, cause error) error {
 	}
 	return fail("run warden down to remove the stopped containers, then warden up again",
 		"up failed before verification: %v; what it started was stopped", cause)
+}
+
+// prepare is what up and warden login need before anything is shown: the
+// workspace through mount validation again, the verified binary copy, the
+// agent home, the host's MPTCP status, and from them the project's
+// parameters.
+func (s *session) prepare() (Params, hardening.MPTCP, error) {
+	env, cfg := s.env, s.cfg
+	exe, err := env.Executable()
+	if err != nil {
+		return Params{}, 0, fmt.Errorf("cannot find the running warden binary: %w", err)
+	}
+	ws, err := mounts.ValidateWorkspace(cfg.Controller.Workspace, mounts.Policy{
+		UID: env.UID, Home: env.Home, WardenDirs: []string{env.Dirs.Config, env.Dirs.State, env.Dirs.Share},
+		Socket: cfg.Docker.Socket, Binary: exe, SystemDirs: env.SystemDirs,
+	})
+	if err != nil {
+		return Params{}, 0, fail("point controller.workspace at the repository directory itself, owned by you", "workspace: %v", err)
+	}
+	bin, err := wardenbin.Find(exe, env.Dirs.BinDir(), env.UID, env.GOARCH)
+	if err != nil {
+		return Params{}, 0, err
+	}
+	home, err := agentHome(env.Dirs, env.UID)
+	if err != nil {
+		return Params{}, 0, err
+	}
+	mptcp, err := hardening.HostMPTCP(env.Root)
+	if err != nil {
+		return Params{}, 0, err
+	}
+	res := cfg.Controller.Resources
+	return Params{
+		UID: env.UID, GID: env.GID,
+		RuntimeImage: images.RuntimeImage, Binary: bin, Allow: cfg.Egress.Allow,
+		Image: cfg.Controller.Image, Workspace: ws, AgentHome: home,
+		RemoteControlName: cfg.Controller.RemoteControlName,
+		MaxSessions:       cfg.Controller.Sessions(),
+		Resources:         hardening.Resources{MemoryMB: res.MemoryMB, CPUs: res.CPUs, Pids: res.PIDs},
+		Host:              hardening.Host{MPTCP: mptcp},
+		Ports:             cfg.Controller.Ports,
+		AllowAll:          cfg.Egress.AllowAll,
+	}, mptcp, nil
 }
 
 // agentHome creates <share>/agents/controller (and agents/), 0700, or

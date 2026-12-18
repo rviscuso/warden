@@ -174,8 +174,14 @@ func commands() []*command {
 		{
 			name:    "up",
 			summary: "Start the egress proxy and the controller (asks y/N)",
-			detail:  "Generate the compose file, show it with a diff against the last applied one, and start the proxy and the controller after approval.",
+			detail:  "Run every check, check that Claude Code is signed in (offering to sign in on a terminal), generate the compose file, show it with a diff against the last applied one, and start the proxy and the controller after approval. Then say where the sessions are, with the start session's link if Claude Code's log shows one.",
 			define:  defineUp,
+		},
+		{
+			name:    "login",
+			summary: "Sign in to Claude and answer Claude Code's first-run questions",
+			detail:  "Run every check, then, in a separate sign-in container with the controller's image, mounts and hardening: sign Claude Code in to your claude.ai account (open its link in your own browser), then start its Remote Control server once so it asks whether to trust /workspace and enable Remote Control. Answer y; when it shows a link, press Ctrl-C. Claude Code keeps the login and the answers in the agent home. Refuses while the controller runs. Needs a terminal.",
+			define:  defineLogin,
 		},
 		{
 			name:    "down",

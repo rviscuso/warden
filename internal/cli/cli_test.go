@@ -34,7 +34,7 @@ func runCLI(t *testing.T, args ...string) result {
 	return runWith(t, nil, nil, args...)
 }
 
-var allCommands = []string{"version", "init", "check", "up", "down", "status", "logs", "proxy", "probe"}
+var allCommands = []string{"version", "init", "check", "up", "login", "down", "status", "logs", "proxy", "probe"}
 
 var hiddenCommands = map[string]bool{"proxy": true, "probe": true}
 

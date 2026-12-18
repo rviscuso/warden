@@ -100,7 +100,7 @@ func TestProject(t *testing.T) {
 			t.Error("the warden binary is mounted into the controller")
 		}
 	}
-	if !reflect.DeepEqual(c.Environment, Environment()) || c.Environment["HTTPS_PROXY"] != "http://warden-proxy:3128" ||
+	if !reflect.DeepEqual(c.Environment, Environment(ProxyName)) || c.Environment["HTTPS_PROXY"] != "http://warden-proxy:3128" ||
 		c.Environment["https_proxy"] != c.Environment["HTTPS_PROXY"] {
 		t.Errorf("controller env %v", c.Environment)
 	}
@@ -118,8 +118,8 @@ func TestEnvironmentFixed(t *testing.T) {
 		"CLAUDE_CONFIG_DIR": "/home/agent/.claude", "DISABLE_AUTOUPDATER": "1",
 		"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
 	}
-	if !reflect.DeepEqual(Environment(), want) {
-		t.Fatalf("Environment() = %v", Environment())
+	if !reflect.DeepEqual(Environment(ProxyName), want) {
+		t.Fatalf("Environment(ProxyName) = %v", Environment(ProxyName))
 	}
 }
 
