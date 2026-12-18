@@ -912,7 +912,7 @@ Precisely (decided in the M6 review):
     if they are unanswered, the server exits and "Session" above reports it.
   - While Claude Code has the terminal, its output reaches it unfiltered: the one exception in
     `DESIGN.md` §2, approved by the operator. Afterwards Warden writes `controller.TerminalReset`,
-    as `warden attach` did.
+    which switches off the terminal modes Claude Code may have left on.
 - **`status [--json]`:** the pin (if it fails: printed, exit 1, nothing else queried); for each of
   `warden-proxy` and `warden-controller`: state (or `not found`), image, start time, ID, and whether
   the ID is the one Warden recorded ("not started by Warden" otherwise); a recorded incident; and,

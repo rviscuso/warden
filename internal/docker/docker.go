@@ -57,7 +57,7 @@ type Streamer interface {
 }
 
 // Interactive runs one docker CLI invocation connected straight to the
-// user's terminal (docker attach): stdin, stdout and stderr are handed to
+// user's terminal (warden login): stdin, stdout and stderr are handed to
 // docker as they are, so it can put the terminal in raw mode. There is no
 // timeout: it ends when docker exits or ctx is done. The error rules are
 // Runner's.

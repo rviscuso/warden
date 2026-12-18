@@ -38,7 +38,8 @@ type Service struct {
 	Networks      []string          `json:"networks"`
 	Volumes       []Bind            `json:"volumes,omitempty"`
 	DependsOn     []string          `json:"depends_on,omitempty"`
-	// An interactive terminal, for the controller (docker attach to log in).
+	// An interactive terminal, for the sign-in service of warden login alone
+	// (Policy.TerminalService).
 	// Validate accepts only true.
 	TTY       bool `json:"tty,omitempty"`
 	StdinOpen bool `json:"stdin_open,omitempty"`
