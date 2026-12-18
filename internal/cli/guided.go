@@ -111,6 +111,21 @@ func (g *guide) yes(question string) (bool, error) {
 	return strings.TrimSpace(line) == "y", nil
 }
 
+// yesDefault asks a question whose default is def: [Y/n] or [y/N]. Enter
+// takes the default; otherwise only "y" is yes, as in yes.
+func (g *guide) yesDefault(question string, def bool) (bool, error) {
+	if !def {
+		return g.yes(question)
+	}
+	fmt.Fprintf(g.e.stderr, "%s [Y/n] ", question)
+	line, err := g.in.ReadString('\n')
+	if err != nil {
+		return false, errNoInput
+	}
+	ans := strings.TrimSpace(line)
+	return ans == "" || ans == "y", nil
+}
+
 func (g *guide) refuse(format string, a ...any) { g.say("  ✗ "+format, a...) }
 
 func (g *guide) run() error {
@@ -449,101 +464,74 @@ func (g *guide) runtimeImage() error {
 	return nil
 }
 
-// controllerImage returns the controller image ID: one the user gives
-// (local, contract-checked), or the reference image, reused or built. It
-// returns allow with the package registries the user accepted for the
-// image's runtimes added.
+// controllerImage returns the reference image's ID, reused or built, with
+// the runtimes asked for first, and allow with the package registries the
+// user accepted added. There is no image question: a user who wants
+// another image edits controller.image afterwards. A missing buildx, a
+// declined build or a failed one ends init with nothing written.
 func (g *guide) controllerImage(allow []string) (string, []string, error) {
-	def := "build"
 	rec, err := refimage.Reusable(g.ctx, g.r, g.dirs.State, g.e.goarch)
-	if rec != nil {
-		def = rec.ImageID
-		if len(rec.Runtimes) > 0 {
-			g.say("The last build (the default) has %s.", runtimeTitles(rec.Runtimes))
-		}
-	} else if err != nil {
+	if rec == nil && err != nil {
 		g.say("  (the last reference build can't be reused: %v)", err)
 	}
-	for {
-		ans, err := g.ask(`Controller image ID, or "build"`, def)
-		if err != nil {
-			return "", nil, err
-		}
-		if ans == "build" {
-			id, withRegistries, err := g.build(allow)
-			if err != nil {
-				return "", nil, err
-			}
-			if id != "" {
-				return id, withRegistries, nil
-			}
-			continue
-		}
-		if err := config.ValidateImage(ans); err != nil {
-			g.refuse(`%v; or type "build" for Warden's reference image`, err)
-			continue
-		}
-		id, err := refimage.Check(g.ctx, g.r, ans, g.e.goarch)
-		switch {
-		case errors.Is(err, refimage.ErrNotLocal):
-			g.refuse(`%s is not on this machine: load it first, or type "build"`, ans)
-			continue
-		case err != nil:
-			g.refuse("%s %v", ans, err)
-			continue
-		}
-		g.say("  ✓ controller image %s", id)
-		if rec != nil && id == rec.ImageID { // the recorded build: its runtimes are known
-			allow, err = g.registries(rec.Runtimes, allow)
-			if err != nil {
-				return "", nil, err
-			}
-		}
-		return id, allow, nil
+	var had []string
+	if rec != nil {
+		had = rec.Runtimes
 	}
+	runtimes, err := g.runtimes(had)
+	if err != nil {
+		return "", nil, err
+	}
+	allow, err = g.registries(runtimes, allow)
+	if err != nil {
+		return "", nil, err
+	}
+	if rec != nil && slices.Equal(rec.Runtimes, runtimes) {
+		g.say("  ✓ controller image %s (reference build of %s, runtimes: %s)", rec.ImageID, rec.BuiltAt.UTC().Format(time.DateOnly), runtimeNames(rec.Runtimes))
+		return rec.ImageID, allow, nil
+	}
+	id, err := g.build(runtimes)
+	if err != nil {
+		return "", nil, err
+	}
+	return id, allow, nil
 }
 
-// build asks which runtimes to add and which of their package registries
-// to allow, then builds the reference image with them on "y". It returns
-// the image ID and allow with the accepted registries added, or "" (and no
-// error) when the user should be asked again: then no registry is added.
-func (g *guide) build(allow []string) (string, []string, error) {
+// errRunInitAgain ends a guided init whose build didn't happen.
+func errRunInitAgain(format string, a ...any) error {
+	return fmt.Errorf(format+"; nothing written. Run warden init again", a...)
+}
+
+// build builds the reference image with these runtimes on "y" and records
+// it. Anything else is an error: init then writes nothing.
+func (g *guide) build(runtimes []string) (string, error) {
 	ref, err := images.Describe(images.ControllerDockerfile)
 	if err != nil {
-		return "", nil, fmt.Errorf("the embedded Dockerfile: %w", err)
+		return "", fmt.Errorf("the embedded Dockerfile: %w", err)
 	}
 	b, err := refimage.Prepare(g.dirs.State, g.e.getuid(), g.e.rand)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	defer b.Remove()
 	// Every buildx call uses the build's own Docker config, removed with it.
 	br, err := b.Runner(g.r, g.e.getuid())
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if !refimage.BuildxAvailable(g.ctx, br) {
-		g.refuse("%s", refimage.BuildxHint)
-		return "", nil, nil
-	}
-	runtimes, err := g.runtimes()
-	if err != nil {
-		return "", nil, err
-	}
-	withRegistries, err := g.registries(runtimes, slices.Clone(allow))
-	if err != nil {
-		return "", nil, err
+		return "", fmt.Errorf("%s; nothing written", refimage.BuildxHint)
 	}
 	dockerfile, err := images.Dockerfile(runtimes)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	sum, err := images.DockerfileSHA256For(runtimes)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if err := b.SetDockerfile(dockerfile); err != nil {
-		return "", nil, err
+		return "", err
 	}
 	g.say("Reference image: %s.", ref)
 	if len(runtimes) > 0 {
@@ -551,29 +539,30 @@ func (g *guide) build(allow []string) (string, []string, error) {
 	}
 	g.say("    docker %s", strings.Join(b.Args(), " "))
 	ok, err := g.yes("Build it now?")
-	if err != nil || !ok {
-		return "", nil, err
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", errRunInitAgain("the controller image wasn't built")
 	}
 	s, ok := br.(docker.Streamer)
 	if !ok {
-		return "", nil, errors.New("the Docker runner cannot stream output")
+		return "", errors.New("the Docker runner cannot stream output")
 	}
 	g.say("  building… (a few minutes; output follows)")
 	id, err := b.Run(g.ctx, s, g.e.stderr)
 	if err != nil {
-		g.refuse("%v", err)
-		return "", nil, nil
+		return "", errRunInitAgain("%v", err)
 	}
 	got, err := refimage.Check(g.ctx, g.r, id, g.e.goarch)
 	if err != nil || got != id {
-		g.refuse("the built image %s %v", id, err)
-		return "", nil, nil
+		return "", errRunInitAgain("the built image %s %v", id, err)
 	}
 	if err := refimage.SaveRecord(g.dirs.State, refimage.Record{ImageID: id, DockerfileSHA256: sum, Runtimes: runtimes, BuiltAt: g.e.now().UTC()}); err != nil {
-		return "", nil, err
+		return "", err
 	}
 	g.say("  ✓ built %s", id)
-	return id, withRegistries, nil
+	return id, nil
 }
 
 // review shows the config and writes exactly those bytes on "y".
@@ -641,16 +630,17 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// runtimes asks y/N for each runtime in catalog order, skipping one whose
-// requirement wasn't chosen (none does today). Never nil: none chosen
-// is recorded as [].
-func (g *guide) runtimes() ([]string, error) {
+// runtimes asks for each runtime in catalog order, skipping one whose
+// requirement wasn't chosen (none does today). A runtime the recorded build
+// has defaults to yes ([Y/n]), any other to no. Never nil: none chosen is
+// recorded as [].
+func (g *guide) runtimes(had []string) ([]string, error) {
 	chosen := []string{}
 	for _, r := range images.Catalog {
 		if r.Requires != "" && !slices.Contains(chosen, r.Requires) {
 			continue
 		}
-		ok, err := g.yes(fmt.Sprintf("Add %s (%s)?", r.Title, r.Versions))
+		ok, err := g.yesDefault(fmt.Sprintf("Add %s (%s)?", r.Title, r.Versions), slices.Contains(had, r.Name))
 		if err != nil {
 			return nil, err
 		}
@@ -693,22 +683,18 @@ func (g *guide) registries(runtimes []string, allow []string) ([]string, error) 
 	return allow, nil
 }
 
-// runtimeTitles is "Python and Node.js" for the question about a recorded
-// build.
-func runtimeTitles(names []string) string {
+// runtimeNames is "Python, Node.js" for a reused build, or "none".
+func runtimeNames(names []string) string {
 	var t []string
 	for _, n := range names {
 		if r, ok := images.Lookup(n); ok {
 			t = append(t, r.Title)
 		}
 	}
-	switch len(t) {
-	case 0:
-		return "no runtimes"
-	case 1:
-		return t[0]
+	if len(t) == 0 {
+		return "none"
 	}
-	return strings.Join(t[:len(t)-1], ", ") + " and " + t[len(t)-1]
+	return strings.Join(t, ", ")
 }
 
 // runtimeVersions is the summary before a build: "Python (uv 0.13.15,

@@ -65,9 +65,11 @@ as root.
 ./warden down
 ```
 
-On a terminal, `init` asks for the workspace, extra allowed domains, the Remote Control name,
-resource limits and the controller image. Answer `build` to the image question to build
-Warden's reference image (this needs `docker buildx`). The config goes to
+On a terminal, `init` asks for the workspace, extra allowed domains (several per line), whether
+to open egress, resource limits, the Remote Control name and the runtimes to add. It reuses
+Warden's last reference image build when the runtimes match, and otherwise builds it, which
+needs `docker buildx`; declining the build ends `init` with nothing written. To use another
+image, edit `controller.image` afterwards. The config goes to
 `~/.config/warden/config.json` and the state to `~/.local/state/warden/`.
 
 ### First run: log in to Claude Code
