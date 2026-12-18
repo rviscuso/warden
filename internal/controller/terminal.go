@@ -6,9 +6,11 @@ import (
 	"strings"
 )
 
-// The controller runs with a TTY, so its log is full of terminal escape
-// sequences. warden logs controller removes them whole with StripTerminal
-// before termsafe drops whatever control characters are left.
+// The controller's log is written by Claude Code, which the agent controls.
+// The server prints plain lines with no terminal, but nothing stops the agent
+// from printing escape sequences: warden logs controller and the session
+// report remove them whole with StripTerminal before termsafe drops whatever
+// control characters are left.
 
 var (
 	// OSC sequences: ESC ] ... terminated by BEL or ESC \. For OSC 8
@@ -23,7 +25,7 @@ var (
 	escSeq = regexp.MustCompile(`\x1b[@-Z\\-_]`)
 )
 
-// StripTerminal removes terminal escape sequences from a TTY log, keeping
+// StripTerminal removes terminal escape sequences from a log, keeping
 // OSC 8 hyperlink targets, and turns carriage returns into newlines.
 func StripTerminal(s string) string {
 	s = oscSeq.ReplaceAllStringFunc(s, func(m string) string {
