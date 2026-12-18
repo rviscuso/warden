@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -424,6 +426,12 @@ func (h *host) scriptBuild(id string) []string {
 		}
 		os.WriteFile(filepath.Join(dir, "iid"), []byte(id), 0o600)
 	}})
+	df := images.ControllerDockerfile
+	if h.wantDockerfile != nil {
+		df = h.wantDockerfile
+	}
+	sum := sha256.Sum256(df)
+	h.fake.On([]string{"tag", id, "warden-controller:" + hex.EncodeToString(sum[:])[:12]}, dockertest.Response{})
 	h.fake.On(inspectJSONArgs(id), dockertest.Response{Stdout: goodImage(id)})
 	return args
 }
@@ -806,5 +814,45 @@ func TestYesDefault(t *testing.T) {
 	g := &guide{e: &env{stderr: io.Discard}, in: bufio.NewReader(strings.NewReader(""))}
 	if _, err := g.yesDefault("Add it?", true); !errors.Is(err, errNoInput) {
 		t.Errorf("EOF: %v", err)
+	}
+}
+
+// A build is tagged for people; a failed tag only warns, and reuse never
+// tags.
+func TestGuidedTagsTheBuild(t *testing.T) {
+	built := "sha256:" + strings.Repeat("b7", 32)
+	tag := []string{"tag", built, "warden-controller:" + images.DockerfileSHA256()[:12]}
+
+	h := newHost(t)
+	h.scriptBuild(built)
+	h.answers(slices.Concat(h.pre(), keep, []string{"y", "y"})...)
+	r := h.run("init")
+	if r.code != 0 || !h.fake.Called(tag) || !strings.Contains(r.stderr, "✓ tagged "+tag[2]) {
+		t.Fatalf("exit %d, tagged %v\n%s", r.code, h.fake.Called(tag), r.stderr)
+	}
+	if got, _ := h.fake.ConfigOf(tag); got != "" {
+		t.Errorf("docker tag ran with the build's DOCKER_CONFIG %q", got)
+	}
+	// Reuse doesn't tag again.
+	os.Remove(filepath.Join(h.configDir(), "config.json"))
+	h.fake.Calls = nil
+	h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
+	if r := h.run("init"); r.code != 0 || h.fake.Called(tag) {
+		t.Fatalf("exit %d, or tagged on reuse\n%s", r.code, r.stderr)
+	}
+
+	h = newHost(t)
+	h.scriptBuild(built)
+	h.fake.On(tag, dockertest.Response{ExitCode: 1, Stderr: "Error: refusing\n"})
+	h.answers(slices.Concat(h.pre(), keep, []string{"y", "y"})...)
+	r = h.run("init")
+	if r.code != 0 || !strings.Contains(r.stderr, "  ! could not tag it "+tag[2]+" (exit 1: Error: refusing); nothing else changes\n") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	if h.readConfig().Controller.Image != built {
+		t.Fatal("a failed tag changed the outcome")
+	}
+	if rec, _ := refimage.LoadRecord(h.stateDir()); rec == nil || rec.ImageID != built {
+		t.Fatalf("record %+v", rec)
 	}
 }
