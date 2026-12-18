@@ -24,6 +24,7 @@ func (e *env) controllerEnv() (controller.Env, error) {
 		DockerPaths: e.dockerPaths, NewRunner: e.newRunner, SystemDirs: e.systemDirs,
 		Executable: e.executable, Stdin: e.stdin, Stdout: e.stdout, Stderr: e.stderr,
 		Now: e.now, Sleep: e.sleep, Interruptible: e.interruptible,
+		StdoutTerminal: e.stdoutTerminal(),
 	}, nil
 }
 
@@ -127,4 +128,11 @@ func defineEgress(*flag.FlagSet) func(*env, []string) int {
 		}
 		return runController(e, "egress "+sub, func(ce controller.Env) error { return controller.Egress(ce, sub, hosts) })
 	}
+}
+
+// stdoutTerminal reports whether stdout is a terminal, where a link may be
+// an OSC 8 hyperlink.
+func (e *env) stdoutTerminal() bool {
+	out, ok := e.stdout.(io.Reader)
+	return ok && e.isTerminal != nil && e.isTerminal(out)
 }

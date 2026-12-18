@@ -753,7 +753,8 @@ Precisely (decided in the M5 review):
    `/proc/<pid>/status` on the host. `Uid` and `Gid` must equal the user's, `CapEff` and `CapBnd` must
    be zero, and `NoNewPrivs` must be 1. If not, stop everything and fail.
 7. Check that Claude Code is still running, say where the sessions appear, and exit 0 (see
-   "Session" below). Warden doesn't read the Remote Control URL.
+   "Session" below), with the start session's link if the log shows one that matches the strict
+   pattern.
 
 `down`: `docker compose -p warden down` (never `-v`). `status`: daemon pin, container states, image,
 start time, and where the sessions appear while Warden's controller runs. `logs proxy|controller`: the last N lines of that container's log.

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rviscuso/warden/images"
 	"github.com/rviscuso/warden/internal/checks/checkstest"
@@ -21,9 +22,15 @@ import (
 var (
 	proxyID      = strings.Repeat("1", 64)
 	controllerID = strings.Repeat("2", 64)
+	// sessionLink is the start session's link in the scripted controller log.
+	sessionLink = "https://claude.ai/code/session_01Abc?from=cli"
+	// serverLog is what a server prints with no terminal: plain stamped lines.
+	serverLog = "[2026-11-01T12:00:00.000Z] Serving /workspace · Spawn mode: worktree · Max concurrent sessions: 2 · Environment ID: env_01X\n" +
+		"[2026-11-01T12:00:00.010Z] Code anywhere with the Claude mobile app or https://claude.ai/code?environment=env_01X\n" +
+		"[2026-11-01T12:00:01.000Z] Connected · " + sessionLink + "\n"
 	// sessionNote is what up and status print once Warden's controller runs.
-	sessionNote = "Claude Code is running. Its session \"warden\" appears in the Claude app and at claude.ai/code.\n" +
-		"Not there? Run warden attach to see Claude Code: on a first run it waits for you to log in.\n"
+	sessionNote = "Claude Code is running as \"warden\". Start or open its sessions in the Claude app or at claude.ai/code.\n" +
+		"Session: " + sessionLink + "\n"
 )
 
 func (h *host) composeFile() string { return filepath.Join(h.stateDir(), "compose", "warden.json") }
@@ -71,6 +78,8 @@ func (h *host) scriptUp() {
 		dockertest.Response{Stdout: proxyID + "\n" + controllerID + "\n"})
 	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-proxy"}, dockertest.Response{Stdout: "true 600\n"})
 	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-controller"}, dockertest.Response{Stdout: "true 700\n"})
+	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", controllerID}, dockertest.Response{Stdout: "true 700\n"})
+	h.fake.On([]string{"logs", "--tail", "200", "warden-controller"}, dockertest.Response{Stdout: serverLog})
 }
 
 func (h *host) called(args ...string) bool { return h.fake.Called(args) }
@@ -97,10 +106,9 @@ func TestUpFirstApply(t *testing.T) {
 			t.Errorf("stdout lacks %q:\n%s", want, r.stdout)
 		}
 	}
-	for _, c := range h.fake.Calls {
-		if c[0] == "logs" && c[len(c)-1] == "warden-controller" {
-			t.Errorf("up read the controller's log: %v", c)
-		}
+	// After the wait, the recorded controller must still run.
+	if !h.called("inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", controllerID) {
+		t.Error("up didn't check that Claude Code still runs")
 	}
 	if !strings.Contains(r.stderr, "Apply? [y/N] ") {
 		t.Errorf("stderr %q", r.stderr)
@@ -471,11 +479,9 @@ func TestUpMPTCPUnknownFailsClosed(t *testing.T) {
 	}
 }
 
-// TestStatusFindsURLAfterLogin: up found no URL (not logged in yet); after
-// the login, status finds it in the log since the container started and
-// records it.
-// TestStatusSessionNote: the note only while the controller up started is
-// running, and status never reads the log.
+// TestStatusSessionNote: the session line and link only while the
+// controller up started runs; status reads the log only then. The JSON
+// carries the link.
 func TestStatusSessionNote(t *testing.T) {
 	h := upHost(t)
 	h.run("up")
@@ -484,19 +490,61 @@ func TestStatusSessionNote(t *testing.T) {
 	if r := h.run("status"); r.code != ExitOK || !strings.HasSuffix(r.stdout, "\n\n"+sessionNote) {
 		t.Errorf("%d\n%s", r.code, r.stdout)
 	}
+	if r := h.run("status", "--json"); r.code != ExitOK || !strings.Contains(r.stdout, `"session_link": "`+sessionLink+`"`) {
+		t.Errorf("json: %d\n%s", r.code, r.stdout)
+	}
 	for name, ctl := range map[string]string{
 		"other ID": inspectJSON(strings.Repeat("3", 64), "running", "sha256:x"),
 		"stopped":  inspectJSON(controllerID, "exited", "sha256:x"),
 	} {
 		h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: ctl})
-		if r := h.run("status"); r.code != ExitOK || strings.Contains(r.stdout, "Claude Code is running") {
+		h.fake.Calls = nil
+		if r := h.run("status"); r.code != ExitOK || strings.Contains(r.stdout, "Claude Code is running") || strings.Contains(r.stdout, "Session:") {
 			t.Errorf("%s: %d\n%s", name, r.code, r.stdout)
 		}
-	}
-	for _, c := range h.fake.Calls {
-		if c[0] == "logs" && c[len(c)-1] == "warden-controller" {
-			t.Errorf("status read the controller's log: %v", c)
+		if h.called("logs", "--tail", "200", "warden-controller") {
+			t.Errorf("%s: status read the log", name)
 		}
+	}
+}
+
+// up waits, then finds Claude Code gone: it shows the end of the log, stops
+// the project and names warden login. No incident is recorded.
+func TestUpClaudeCodeExited(t *testing.T) {
+	h := upHost(t)
+	var slept []time.Duration
+	h.envHook = func(e *env) { e.sleep = func(d time.Duration) { slept = append(slept, d) } }
+	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", controllerID}, dockertest.Response{Stdout: "false 0\n"})
+	h.fake.On([]string{"logs", "--tail", "20", "warden-controller"}, dockertest.Response{
+		Stderr: "Error: Workspace not trusted. Please run `claude` in /workspace first\x1b]0;x\x07\n",
+	})
+	r := h.run("up")
+	if r.code != ExitFail {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	for _, want := range []string{
+		"Claude Code exited. The end of its log:\nError: Workspace not trusted.",
+		"Claude Code exited after it started; the containers are stopped",
+		"fix: if the log asks for a login, for trust in /workspace or to enable Remote Control, run warden login; then warden down and warden up",
+	} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, r.stderr)
+		}
+	}
+	if strings.ContainsAny(r.stderr, "\x1b\x07") {
+		t.Error("the log reached the terminal unfiltered")
+	}
+	if strings.Contains(r.stdout, "Claude Code is running") {
+		t.Error("said it runs")
+	}
+	if !h.called("compose", "-p", "warden", "-f", h.composeFile(), "stop", "-t", "0") {
+		t.Error("didn't stop the project")
+	}
+	if len(slept) == 0 || slept[len(slept)-1] != controller.SessionWait {
+		t.Errorf("slept %v, want %v last", slept, controller.SessionWait)
+	}
+	if st := h.loadState(); st.Controller == nil || st.Controller.Incident != "" {
+		t.Fatalf("state %+v", st.Controller)
 	}
 }
 
