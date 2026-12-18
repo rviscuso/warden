@@ -15,6 +15,7 @@ import (
 	"github.com/rviscuso/warden/images"
 	"github.com/rviscuso/warden/internal/checks/checkstest"
 	"github.com/rviscuso/warden/internal/config"
+	"github.com/rviscuso/warden/internal/controller"
 	"github.com/rviscuso/warden/internal/docker/dockertest"
 	"github.com/rviscuso/warden/internal/refimage"
 )
@@ -83,7 +84,8 @@ func TestGuidedInit(t *testing.T) {
 		"github.com",
 		"api.anthropic.com", // a built-in
 		".githubusercontent.com",
-		"",
+		"",        // domains done
+		"",        // egress stays closed
 		"100", "", // memory
 		"lots", "", // cpus
 		"", // pids
@@ -144,7 +146,7 @@ func TestGuidedInit(t *testing.T) {
 func TestGuidedDefaultWorkspaceIsCwd(t *testing.T) {
 	h := newHost(t)
 	h.cwd = h.ws
-	h.guided("", "", "", "", "", "", ctrlID, "y")
+	h.guided("", "", "", "", "", "", "", ctrlID, "y")
 	r := h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, "["+h.ws+"]") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -152,7 +154,7 @@ func TestGuidedDefaultWorkspaceIsCwd(t *testing.T) {
 	// A cwd that fails mount validation is no default.
 	h2 := newHost(t)
 	h2.cwd = h2.home
-	h2.guided("", h2.ws, "", "", "", "", "", ctrlID, "y")
+	h2.guided("", h2.ws, "", "", "", "", "", "", ctrlID, "y")
 	r = h2.run("init")
 	if r.code != 0 || strings.Contains(r.stderr, "["+h2.home+"]") || !strings.Contains(r.stderr, "a workspace is required") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -178,7 +180,7 @@ func TestGuidedRefusesTheBinaryFolder(t *testing.T) {
 	}
 	h.envHook = func(e *env) { e.executable = func() (string, error) { return exe, nil } }
 	h.cwd = dist
-	h.guided("", dist, h.ws, "", "", "", "", "", ctrlID, "y")
+	h.guided("", dist, h.ws, "", "", "", "", "", "", ctrlID, "y")
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -199,7 +201,7 @@ func TestGuidedRefusesTheBinaryFolder(t *testing.T) {
 func TestGuidedCreatesWorkspace(t *testing.T) {
 	h := newHost(t)
 	nw := filepath.Join(h.root, "new-repo")
-	h.guided(nw, "n", nw, "y", "", "", "", "", "", ctrlID, "y")
+	h.guided(nw, "n", nw, "y", "", "", "", "", "", "", ctrlID, "y")
 	r := h.run("init")
 	t.Log(r.stderr)
 	if r.code != 0 {
@@ -224,7 +226,7 @@ func TestGuidedCreatesWorkspace(t *testing.T) {
 func TestGuidedNewWorkspaceRefused(t *testing.T) {
 	h := newHost(t)
 	os.MkdirAll(filepath.Join(h.home, ".ssh"), 0o700)
-	h.guided(filepath.Join(h.home, ".ssh", "repo"), filepath.Join(h.root, "nope", "repo"), h.ws, "", "", "", "", "", ctrlID, "y")
+	h.guided(filepath.Join(h.home, ".ssh", "repo"), filepath.Join(h.root, "nope", "repo"), h.ws, "", "", "", "", "", "", ctrlID, "y")
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -244,7 +246,7 @@ func TestGuidedNoGit(t *testing.T) {
 	h := newHost(t)
 	os.Remove(filepath.Join(h.root, "bin/git"))
 	nw := filepath.Join(h.root, "new-repo")
-	h.guided(nw, h.ws, "", "", "", "", "", ctrlID, "y")
+	h.guided(nw, h.ws, "", "", "", "", "", "", ctrlID, "y")
 	r := h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, "install git, or create the folder yourself") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -256,7 +258,7 @@ func TestGuidedNoGit(t *testing.T) {
 
 // EOF at any prompt stops init with nothing written.
 func TestGuidedEOFAnywhere(t *testing.T) {
-	answers := []string{"<workspace>", "", "", "", "", "", ctrlID, "y"}
+	answers := []string{"<workspace>", "", "", "", "", "", "", ctrlID, "y"}
 	for n := range len(answers) {
 		h := newHost(t)
 		a := append([]string(nil), answers...)
@@ -280,7 +282,7 @@ func TestGuidedEOFAnywhere(t *testing.T) {
 
 func TestGuidedReviewNo(t *testing.T) {
 	h := newHost(t)
-	h.guided(h.ws, "", "", "", "", "", ctrlID, "")
+	h.guided(h.ws, "", "", "", "", "", "", ctrlID, "")
 	r := h.run("init")
 	if r.code != 1 || !strings.Contains(r.stderr, "nothing written") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -324,7 +326,7 @@ func TestGuidedNotWithConfig(t *testing.T) {
 
 func TestGuidedPullsRuntimeImage(t *testing.T) {
 	h := newHost(t)
-	h.guided(h.ws, "", "", "", "", "", "y", ctrlID, "y")
+	h.guided(h.ws, "", "", "", "", "", "", "y", ctrlID, "y")
 	h.fake.On(checkstest.ArgsImage(images.RuntimeImage), dockertest.Response{ExitCode: 1, Stderr: "Error: No such image: " + images.RuntimeImage})
 	h.fake.On([]string{"pull", images.RuntimeImage}, dockertest.Response{Do: func([]byte) {
 		h.fake.On(checkstest.ArgsImage(images.RuntimeImage), dockertest.Response{Stdout: "sha256:" + strings.Repeat("a", 64) + "\n"})
@@ -344,7 +346,7 @@ func TestGuidedPullsRuntimeImage(t *testing.T) {
 // Declining the pull isn't fatal; the checks then fail canary.image.
 func TestGuidedDeclinesPull(t *testing.T) {
 	h := newHost(t)
-	h.guided(h.ws, "", "", "", "", "", "n", ctrlID, "y")
+	h.guided(h.ws, "", "", "", "", "", "", "n", ctrlID, "y")
 	h.fake.On(checkstest.ArgsImage(images.RuntimeImage), dockertest.Response{ExitCode: 1, Stderr: "Error: No such image: " + images.RuntimeImage})
 	r := h.run("init")
 	if r.code != 1 || !strings.Contains(r.stdout, "✗ canary.image") || !strings.Contains(r.stdout, "fix: docker pull "+images.RuntimeImage) {
@@ -359,7 +361,7 @@ func TestGuidedDeclinesPull(t *testing.T) {
 // Docker unreachable during the image steps: init stops, nothing written.
 func TestGuidedDockerUnreachable(t *testing.T) {
 	h := newHost(t)
-	h.guided(h.ws, "", "", "", "", "")
+	h.guided(h.ws, "", "", "", "", "", "")
 	h.fake.On(checkstest.ArgsImage(images.RuntimeImage), dockertest.Response{ExitCode: 1, Stderr: "Cannot connect to the Docker daemon"})
 	r := h.run("init")
 	if r.code != 1 || !strings.Contains(r.stderr, "cannot reach Docker: Cannot connect to the Docker daemon; nothing written") {
@@ -372,7 +374,7 @@ func TestGuidedControllerImageRefusals(t *testing.T) {
 	h := newHost(t)
 	missing := "sha256:" + strings.Repeat("d", 64)
 	rooted := "sha256:" + strings.Repeat("e", 64)
-	h.guided(h.ws, "", "", "", "", "", missing, rooted, ctrlID, "y")
+	h.guided(h.ws, "", "", "", "", "", "", missing, rooted, ctrlID, "y")
 	h.fake.On(inspectJSONArgs(missing), dockertest.Response{ExitCode: 1, Stderr: "Error: No such image: " + missing})
 	var bad map[string]any
 	json.Unmarshal([]byte(goodImage(rooted)), &bad)
@@ -416,7 +418,7 @@ func TestGuidedBuildsAndReuses(t *testing.T) {
 	// Enter builds, then n for each runtime (Enter is no), n to the build,
 	// which asks again, and y to the build and the review.
 	noRuntimes := []string{"", "", "", ""}
-	h.guided(slices.Concat([]string{h.ws, "", "", "", "", "", ""}, noRuntimes, []string{"n", ""}, noRuntimes, []string{"y", "y"})...)
+	h.guided(slices.Concat([]string{h.ws, "", "", "", "", "", "", ""}, noRuntimes, []string{"n", ""}, noRuntimes, []string{"y", "y"})...)
 	r := h.run("init")
 	t.Log(r.stderr)
 	if r.code != 0 {
@@ -455,7 +457,7 @@ func TestGuidedBuildsAndReuses(t *testing.T) {
 	// A second guided init offers the build as the default; Enter takes it.
 	os.Remove(filepath.Join(h.configDir(), "config.json"))
 	h.fake.Calls = nil
-	h.guided(h.ws, "", "", "", "", "", "", "y")
+	h.guided(h.ws, "", "", "", "", "", "", "", "y")
 	r = h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, `Controller image ID, or "build" [`+built+`]: `) {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -471,10 +473,30 @@ func TestGuidedBuildsAndReuses(t *testing.T) {
 func TestGuidedNoBuildx(t *testing.T) {
 	h := newHost(t)
 	h.fake.On([]string{"buildx", "version"}, dockertest.Response{ExitCode: 1, Stderr: "docker: 'buildx' is not a docker command."})
-	h.guided(h.ws, "", "", "", "", "", "build", ctrlID, "y")
+	h.guided(h.ws, "", "", "", "", "", "", "build", ctrlID, "y")
 	r := h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, refimage.BuildxHint) || strings.Contains(r.stderr, "Add Python") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+}
+
+// The open-egress question follows the warning, and only y writes allow_all;
+// the list is written either way.
+func TestGuidedOpenEgress(t *testing.T) {
+	for ans, want := range map[string]bool{"y": true, "": false, "yes": false, "n": false} {
+		h := newHost(t)
+		h.guided(h.ws, "github.com", "", ans, "", "", "", "", ctrlID, "y")
+		r := h.run("init")
+		if r.code != 0 {
+			t.Fatalf("%q: exit %d\n%s", ans, r.code, r.stderr)
+		}
+		if !strings.Contains(r.stderr, controller.OpenWarning+"\n\nOpen egress to any public HTTPS host? [y/N] ") {
+			t.Errorf("%q: no warning before the question:\n%s", ans, r.stderr)
+		}
+		c := h.readConfig()
+		if c.Egress.AllowAll != want || !slices.Equal(c.Egress.Allow, []string{"api.anthropic.com", "platform.claude.com", "github.com"}) {
+			t.Errorf("%q: egress %+v", ans, c.Egress)
+		}
 	}
 }
 
@@ -540,7 +562,7 @@ func TestGuidedGitFails(t *testing.T) {
 // A config that appears while the questions are asked is never replaced.
 func TestGuidedNeverOverwrites(t *testing.T) {
 	h := newHost(t)
-	h.guided(h.ws, "", "", "", "", "", ctrlID, "y")
+	h.guided(h.ws, "", "", "", "", "", "", ctrlID, "y")
 	file := filepath.Join(h.configDir(), "config.json")
 	h.fake.On(inspectJSONArgs(ctrlID), dockertest.Response{Stdout: goodImage(ctrlID), Do: func([]byte) {
 		os.WriteFile(file, []byte("theirs"), 0o600)
@@ -560,7 +582,7 @@ func TestGuidedBuildStreamsAndFails(t *testing.T) {
 	h := newHost(t)
 	args := h.scriptBuild("unused")
 	h.fake.On(args, dockertest.Response{ExitCode: 1, Stdout: "#5 [base 2/2] RUN apt-get update\n", Stderr: "\x1b]0;pwned\x07E: Unable to fetch\n"})
-	h.guided(h.ws, "", "", "", "", "", "", "", "", "", "", "y", ctrlID, "y")
+	h.guided(h.ws, "", "", "", "", "", "", "", "", "", "", "", "y", ctrlID, "y")
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -583,7 +605,7 @@ func TestGuidedBuildStreamsAndFails(t *testing.T) {
 func TestGuidedNeedsTheBinaryPath(t *testing.T) {
 	h := newHost(t)
 	h.envHook = func(e *env) { e.executable = func() (string, error) { return "", errors.New("no /proc") } }
-	h.guided(h.ws, "", "", "", "", "", ctrlID, "y")
+	h.guided(h.ws, "", "", "", "", "", "", ctrlID, "y")
 	r := h.run("init")
 	if r.code == 0 || !strings.Contains(r.stderr, "warden init: cannot find the running warden binary: no /proc") || strings.Contains(r.stderr, "Workspace") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -600,7 +622,7 @@ func TestGuidedBuildsWithPython(t *testing.T) {
 	}
 	h.wantDockerfile = df
 	h.scriptBuild(built)
-	h.guided(h.ws, "", "", "", "", "", "build", "y", "n", "n", "n", "y", "y", "y")
+	h.guided(h.ws, "", "", "", "", "", "", "build", "y", "n", "n", "n", "y", "y", "y")
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -628,7 +650,7 @@ func TestGuidedBuildsWithPython(t *testing.T) {
 
 	// The next guided init offers that build and its registry again.
 	os.Remove(filepath.Join(h.configDir(), "config.json"))
-	h.guided(h.ws, "", "", "", "", "", "", "n", "y")
+	h.guided(h.ws, "", "", "", "", "", "", "", "n", "y")
 	r = h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, "The last build (the default) has Python.") ||
 		!strings.Contains(r.stderr, "Allow the Python package index") {
@@ -650,7 +672,7 @@ func TestGuidedRegistriesOnlyOnYes(t *testing.T) {
 			df, _ := images.Dockerfile([]string{"python"})
 			h.wantDockerfile = df
 			h.scriptBuild("sha256:" + strings.Repeat("b3", 32))
-			h.guided(append([]string{h.ws, "", "", "", "", ""}, answers...)...)
+			h.guided(append([]string{h.ws, "", "", "", "", "", ""}, answers...)...)
 			r := h.run("init")
 			if r.code != 0 {
 				t.Fatalf("exit %d\n%s", r.code, r.stderr)

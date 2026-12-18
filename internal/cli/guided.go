@@ -17,6 +17,7 @@ import (
 
 	"github.com/rviscuso/warden/images"
 	"github.com/rviscuso/warden/internal/config"
+	"github.com/rviscuso/warden/internal/controller"
 	"github.com/rviscuso/warden/internal/docker"
 	"github.com/rviscuso/warden/internal/gitinit"
 	"github.com/rviscuso/warden/internal/mounts"
@@ -122,6 +123,10 @@ func (g *guide) run() error {
 	if err != nil {
 		return err
 	}
+	allowAll, err := g.openEgress()
+	if err != nil {
+		return err
+	}
 	res, err := g.limits()
 	if err != nil {
 		return err
@@ -148,7 +153,7 @@ func (g *guide) run() error {
 	cfg := config.Config{
 		Version:    1,
 		Docker:     config.Docker{Socket: g.e.defaultSocket},
-		Egress:     config.Egress{Allow: allow},
+		Egress:     config.Egress{Allow: allow, AllowAll: allowAll},
 		Controller: config.Controller{Image: image, Workspace: ws, RemoteControlName: name, Resources: res},
 	}
 	return g.review(cfg)
@@ -298,6 +303,14 @@ lines:
 			allow = append(allow, e)
 		}
 	}
+}
+
+// openEgress shows the open-egress warning and asks; only "y" opens it, as
+// warden egress open would. The allowlist is still written: it applies again
+// after warden egress reset.
+func (g *guide) openEgress() (bool, error) {
+	g.say("\n%s\n", controller.OpenWarning)
+	return g.yes("Open egress to any public HTTPS host?")
 }
 
 // domainHint turns a URL, a wildcard or an uppercase name into the
