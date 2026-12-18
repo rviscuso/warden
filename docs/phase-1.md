@@ -942,14 +942,14 @@ Precisely (decided in the M6 review):
   (`internal/controller/testdata/warden.golden.json`, regenerated with `go test
   ./internal/controller -update`); `up`, `down`, `status` and `logs` end to end against the fake
   runner with a fixture `/proc`.
-- **Live test** (`TestUpDown`): with `CONTROLLER_IMAGE` given to `e2e.sh`, `warden up` with `y`,
-  post-start verification must pass, `check` must pass while up, `status` must show both running,
-  then `warden down` must leave no `warden-*` container or network. `up` must exit 0 after
-  verification and print the session line if the agent home is signed in and set up; otherwise it
-  must exit 1 naming `warden login` and leave nothing running. It reports SKIP without
-  `CONTROLLER_IMAGE`, and also if any `warden-*` container or network already exists: `up` uses the
-  real project name, so the test never touches a Warden that is up. Its containers are recorded
-  for the script's trap and `down` always runs at the end.
+- **Live test** (`TestUpDown`): with `CONTROLLER_IMAGE` given to `e2e.sh`, `warden up` with `y` and
+  no terminal. The test's agent home is never signed in, so `up` must exit 1 naming `warden login`,
+  before it shows the compose file, and leave no container or network of `warden` or `warden-login`.
+  Post-start verification, `check` while up and `status` with both running are not tested live:
+  they need a signed-in agent home (the operator chose this for now; a test-only image could cover
+  them later). It reports SKIP without `CONTROLLER_IMAGE`, and also if any of those containers or
+  networks already exists: `up` uses the real project name, so the test never touches a Warden
+  that is up. Its containers are recorded for the script's trap and `down` always runs at the end.
 - **Manual live check** (once, on the first live run of M8; it needs the Claude app): after
   `warden up`, start two sessions on the server in the app and ask each for `pwd` and its git
   branch. The first must be in `/workspace` on the checked-out branch, the second under
@@ -1027,12 +1027,10 @@ on the host with Docker access, which is root-equivalent.
   extend the exception above to their networks and containers, under the same rules: `warden-e2e-`
   or canary names, always removed, never pulled, SKIP if the image isn.t local.
 - The ports live test (phase 1b, needs `CONTROLLER_IMAGE`) runs `up` with one declared port on a
-  free host port. After `up` it copies the tested binary into the test workspace and starts
-  `warden proxy --listen :3000` in the controller with `docker exec`, as the user, so that
-  something listens there. The test then requires the CONNECT `403` from that server through
-  `127.0.0.1:<host_port>`, no answer on the host's other IPv4 addresses, the published ports to
-  be exactly that one on `127.0.0.1`, the forward's `open` line in the proxy log, the URL in `up`
-  and `status`, and `host.ports` and `canary.forward` passing in `check` while up.
+  free host port. Since M8 the test's agent home isn't signed in, so it requires what `TestUpDown`
+  requires and that nothing answers on `127.0.0.1:<host_port>` afterwards. The port's path through
+  the proxy into the controller is not tested live until a signed-in agent home or a test-only
+  image is available.
 
 ## Milestones (one pull request each, reviewed before the next starts)
 
