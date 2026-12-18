@@ -73,7 +73,7 @@ agent always getting it right: the boundary holds either way.
 - The agent can always send data to its model provider; that channel is the product.
 - Allowlisting is by hostname, not URL path. An allowed host is reachable in full.
 - The controller image's Debian packages are signed but not version-pinned, so two builds can differ. Pinning the resulting image ID in config makes any difference visible rather than silent.
-- First-run setup of Claude Code is pre-seeded in the agent home using Claude Code's internal, undocumented settings format, tied to the version the image pins. A live test checks that no first-run screen appears and gates every Claude Code version bump.
+- Claude Code in the controller image is the newest release of its channel at build time, not a version someone reviewed. Anthropic's signed release manifest proves the binary is Anthropic's, against a signing key pinned in Warden's binary; it can't prove the release is free of regressions. The build record names the version, and the config pins the resulting image ID.
 - If an allowed host shares a CDN with other sites, a client can reach those sites through it (domain fronting), because the proxy sees only the CONNECT hostname, not what is sent inside TLS.
 - A zero-day in the kernel or Docker can defeat any container boundary. Warden reduces the odds; it does not remove them.
   - A concrete example is CVE-2026-98432, a use-after-free in Linux's IPv4 TCP code whose demonstrated
