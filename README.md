@@ -57,11 +57,11 @@ as root.
 ```
 ./warden init              # asks a few questions, writes the config, runs every check, pins the daemon
 ./warden check             # runs the checks again; changes nothing
+./warden login             # signs Claude Code in to your Claude account (first run)
 ./warden up                # shows what it will start and asks y/N
 ./warden status            # shows the containers and the port URLs
 ./warden egress list       # the hosts the agent may reach; see "Allowed hosts"
 ./warden logs controller   # or proxy; -n N for the last N lines
-./warden attach            # your terminal on Claude Code; detach with Ctrl-P then Ctrl-Q
 ./warden down
 ```
 
@@ -72,22 +72,31 @@ needs `docker buildx`; declining the build ends `init` with nothing written. To 
 image, edit `controller.image` afterwards. The config goes to
 `~/.config/warden/config.json` and the state to `~/.local/state/warden/`.
 
-### First run: log in to Claude Code
+### First run: sign in to Claude
 
-After `up`, Claude Code's session appears in the Claude app and at claude.ai/code under the
-Remote Control name. Warden doesn't print a link to it. On a first run the session isn't there
-yet, because Claude Code is waiting for you to log in:
+Claude Code runs in the controller as a Remote Control server: it has no chat of its own. You
+start and open its sessions in the Claude app or at claude.ai/code, where the server is listed
+under the Remote Control name. The first session works in the workspace itself; each further
+session gets its own git worktree and branch under `/workspace/.claude/worktrees/`, up to
+`controller.max_sessions` sessions (default 2, at most 8). That is why the workspace must be a
+git repository root.
 
-1. Run `./warden attach`. If the screen is blank, press Enter.
-2. Answer Claude Code's first-run questions. Log in with your Claude account (a claude.ai
-   subscription): Remote Control doesn't work with an API key.
-3. Open the login link in any browser, sign in, and paste the code back.
-4. When Remote Control has started, detach with Ctrl-P then Ctrl-Q. Don't press Ctrl-C: it
-   stops Claude Code.
+Remote Control needs Claude Code signed in to your Claude account (a claude.ai subscription; an
+API key doesn't work). Sign in once, before the first `up`:
 
-The login is kept in Warden's agent home, so later runs of `up` skip this. If your terminal
-still misbehaves after you detach (for example, if you used `docker attach` instead of
-`warden attach`), run `reset`.
+1. Run `./warden login` in a terminal. It runs every check first.
+2. Open the link Claude Code shows in your own browser, sign in, and paste the code back.
+3. Claude Code then asks whether to trust `/workspace` and whether to enable Remote Control.
+   Answer both with y. When it shows a link, press Ctrl-C.
+
+The login and the answers are kept in Warden's agent home, so later runs of `up` skip this. If
+`up` finds Claude Code isn't signed in, it offers to sign in on a terminal, and otherwise stops
+with the fix `warden login`. `login` refuses while Warden is up: run `./warden down` first.
+
+The server keeps a record of its sessions in the agent home: if the controller stops, run
+`./warden up` again and its sessions should reconnect (seen with Claude Code 2.1.348 and 2.1.352,
+outside Warden; not yet checked in Warden). `up` prints the first session's link when
+Claude Code's log shows one; `./warden logs controller` shows what the server prints.
 
 ## Allowed hosts
 
