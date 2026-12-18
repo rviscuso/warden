@@ -562,7 +562,24 @@ func (g *guide) build(runtimes []string) (string, error) {
 		return "", err
 	}
 	g.say("  ✓ built %s", id)
+	g.tag(id, sum)
 	return id, nil
+}
+
+// tag names a recorded build warden-controller:<first 12 hex of its
+// Dockerfile's sha256>, for people reading docker images. Warden never reads
+// the tag (anyone with Docker access can move one), so a failure is one
+// warning line and changes nothing else.
+func (g *guide) tag(id, sum string) {
+	name := "warden-controller:" + sum[:12]
+	ctx, cancel := context.WithTimeout(g.ctx, refimage.InspectTimeout)
+	defer cancel()
+	_, stderr, code, err := g.r.Run(ctx, []string{"tag", id, name}, nil)
+	if err == nil && code == 0 {
+		g.say("  ✓ tagged %s (for docker images; Warden goes by the ID)", name)
+		return
+	}
+	g.say("  ! could not tag it %s (%s); nothing else changes", name, firstNonEmpty(errString(err), fmt.Sprintf("exit %d: %s", code, strings.TrimSpace(string(stderr)))))
 }
 
 // review shows the config and writes exactly those bytes on "y".
