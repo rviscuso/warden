@@ -266,6 +266,7 @@ const exampleConfig = `{
     "image": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "workspace": "/path/to/your/repo",
     "remote_control_name": "warden",
+    "max_sessions": 2,
     "resources": { "memory_mb": 1536, "cpus": 1.5, "pids": 512 }
   }
 }
@@ -278,7 +279,8 @@ const exampleExplanation = `An example config is printed on stdout. Fields:
   controller.image         the controller image ID (sha256:<64 hex>); to build Warden's reference
                            image, run warden init in a terminal
   controller.workspace     absolute path of the repository the agent may change
-  controller.remote_control_name   name shown in Claude's Remote Control
+  controller.remote_control_name   the Remote Control server's name in the Claude app
+  controller.max_sessions  Claude Code sessions at once, 1-8 (optional; default 2)
   controller.resources     memory_mb 256-65536, cpus 0.25-64, pids 64-32768`
 
 // terminal reports whether stdin is a terminal.
