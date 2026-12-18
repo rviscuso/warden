@@ -80,6 +80,26 @@ func (h *host) scriptUp() {
 	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-controller"}, dockertest.Response{Stdout: "true 700\n"})
 	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", controllerID}, dockertest.Response{Stdout: "true 700\n"})
 	h.fake.On([]string{"logs", "--tail", "200", "warden-controller"}, dockertest.Response{Stdout: serverLog})
+	h.signedIn(true)
+	h.fake.On([]string{"compose", "-p", "warden-login", "down"}, dockertest.Response{})
+}
+
+// loginArgs is compose run of the sign-in service.
+func (h *host) loginArgs(terminal bool, args ...string) []string {
+	a := []string{"compose", "-p", "warden-login", "-f", filepath.Join(h.stateDir(), "compose", "warden-login.json"), "run", "--rm"}
+	if !terminal {
+		a = append(a, "-T")
+	}
+	return append(append(a, "login"), args...)
+}
+
+// signedIn scripts the login check: claude auth status.
+func (h *host) signedIn(yes bool) {
+	if yes {
+		h.fake.On(h.loginArgs(false, "auth", "status"), dockertest.Response{Stdout: `{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty"}`})
+		return
+	}
+	h.fake.On(h.loginArgs(false, "auth", "status"), dockertest.Response{ExitCode: 1, Stdout: `{"loggedIn": false, "authMethod": "none"}`})
 }
 
 func (h *host) called(args ...string) bool { return h.fake.Called(args) }

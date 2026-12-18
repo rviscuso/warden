@@ -91,10 +91,12 @@ func ProxyService(p ProxyParams) (compose.Service, error) {
 	return s, nil
 }
 
-// Environment is the controller's environment: fixed, not configurable.
-// HTTPS_PROXY and https_proxy are both set because some tools read only one.
-func Environment() map[string]string {
-	proxy := "http://" + ProxyName + ":" + ProxyPort
+// Environment is the controller's environment: fixed, not configurable,
+// with proxyName the container name of its project's proxy (ProxyName, or
+// LoginProxyName for warden login). HTTPS_PROXY and https_proxy are both
+// set because some tools read only one.
+func Environment(proxyName string) map[string]string {
+	proxy := "http://" + proxyName + ":" + ProxyPort
 	return map[string]string{
 		"HTTPS_PROXY":                 proxy,
 		"https_proxy":                 proxy,
@@ -171,7 +173,7 @@ func Project(p Params) (compose.File, error) {
 				Image:         p.Image,
 				Entrypoint:    []string{"claude"},
 				Command:       command,
-				Environment:   Environment(),
+				Environment:   Environment(ProxyName),
 				Networks:      []string{"sandbox"},
 				Volumes: []compose.Bind{
 					compose.BindMount(p.Workspace, WorkspaceTarget, false),
