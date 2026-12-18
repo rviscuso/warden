@@ -10,6 +10,7 @@ import (
 
 	"github.com/rviscuso/warden/internal/checks"
 	"github.com/rviscuso/warden/internal/controller"
+	"github.com/rviscuso/warden/internal/paths"
 )
 
 // controllerEnv is what up, down, status and logs touch.
@@ -25,6 +26,7 @@ func (e *env) controllerEnv() (controller.Env, error) {
 		Executable: e.executable, Stdin: e.stdin, Stdout: e.stdout, Stderr: e.stderr,
 		Now: e.now, Sleep: e.sleep, Interruptible: e.interruptible,
 		StdoutTerminal: e.stdoutTerminal(),
+		StdinTerminal:  e.terminal(),
 	}, nil
 }
 
@@ -61,18 +63,50 @@ func defineUp(*flag.FlagSet) func(*env, []string) int {
 			fmt.Fprintf(e.stderr, "warden up: %v\n", err)
 			return ExitFail
 		}
-		rep, interrupted := e.runChecks(checks.ModeCheck, dirs, home)
-		if interrupted {
-			printReport(e.stdout, rep, false)
-			fmt.Fprintln(e.stderr, "warden up: nothing was shown or applied")
-			return interruptedMsg(e, "up")
-		}
-		if !rep.OK() {
-			printReport(e.stdout, rep, false)
-			fmt.Fprintln(e.stderr, "warden up: a check failed; nothing was shown or applied")
-			return ExitFail
+		if code, ok := e.checksFirst("up", "nothing was shown or applied", dirs, home); !ok {
+			return code
 		}
 		return runController(e, "up", controller.Up)
+	}
+}
+
+// checksFirst runs every check, the canary included, exactly as warden
+// check runs them (read-only). It returns ok, or the exit code after
+// printing the report and what didn't happen.
+func (e *env) checksFirst(name, nothing string, dirs paths.Dirs, home string) (int, bool) {
+	rep, interrupted := e.runChecks(checks.ModeCheck, dirs, home)
+	if interrupted {
+		printReport(e.stdout, rep, false)
+		fmt.Fprintf(e.stderr, "warden %s: %s\n", name, nothing)
+		return interruptedMsg(e, name), false
+	}
+	if !rep.OK() {
+		printReport(e.stdout, rep, false)
+		fmt.Fprintf(e.stderr, "warden %s: a check failed; %s\n", name, nothing)
+		return ExitFail, false
+	}
+	return 0, true
+}
+
+func defineLogin(*flag.FlagSet) func(*env, []string) int {
+	return func(e *env, pos []string) int {
+		if len(pos) > 0 {
+			return usageError(e, "login", "unexpected arguments: "+strings.Join(pos, " "))
+		}
+		// Claude Code needs the terminal itself, both ways.
+		if !e.terminal() || !e.stdoutTerminal() {
+			fmt.Fprintln(e.stderr, "warden login: needs a terminal: run it in an interactive shell, with nothing redirected")
+			return ExitFail
+		}
+		dirs, home, err := e.setup()
+		if err != nil {
+			fmt.Fprintf(e.stderr, "warden login: %v\n", err)
+			return ExitFail
+		}
+		if code, ok := e.checksFirst("login", "nothing was started", dirs, home); !ok {
+			return code
+		}
+		return runController(e, "login", controller.Login)
 	}
 }
 
