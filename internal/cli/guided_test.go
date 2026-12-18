@@ -478,6 +478,31 @@ func TestGuidedNoBuildx(t *testing.T) {
 	}
 }
 
+// A line may hold several domains; one bad entry and the line adds nothing.
+func TestGuidedDomainsPerLine(t *testing.T) {
+	var out bytes.Buffer
+	g := &guide{e: &env{stderr: &out}, in: bufio.NewReader(strings.NewReader(
+		"github.com https://pypi.org/simple .npmjs.org\n" + // one bad entry
+			"  github.com\t.npmjs.org  api.anthropic.com github.com\n" +
+			"\n"))}
+	allow, err := g.domains()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"api.anthropic.com", "platform.claude.com", "github.com", ".npmjs.org"}; !slices.Equal(allow, want) {
+		t.Fatalf("allow %v, want %v\n%s", allow, want, out.String())
+	}
+	for _, want := range []string{
+		`"https://pypi.org/simple"`, "write it as pypi.org; nothing on this line was added",
+		"✗ api.anthropic.com is already included", "✗ github.com is already included",
+		"Add domains (Enter to finish): ",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestDomainHint(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://github.com/x/y":   "github.com",
