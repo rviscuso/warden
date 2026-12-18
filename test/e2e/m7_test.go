@@ -146,8 +146,11 @@ func (s sandbox) loadConfig(t *testing.T) *config.Config {
 
 // TestGuidedInit drives warden init through a pseudo-terminal: a workspace
 // that doesn't exist yet (created and git-inited), one added domain,
-// defaults elsewhere, the given controller image, y at the review. The
-// checks and the canary must pass. Nothing is pulled.
+// egress closed, defaults elsewhere, no runtimes, y at the review. With
+// WARDEN_E2E_BUILD=1 it builds the reference image; otherwise the given
+// CONTROLLER_IMAGE is first recorded as the reference build (see
+// recordAsBuild) and init must reuse it. The checks and the canary must
+// pass. Nothing is pulled.
 func TestGuidedInit(t *testing.T) {
 	build := os.Getenv("WARDEN_E2E_BUILD") == "1"
 	image := os.Getenv("WARDEN_E2E_CONTROLLER_IMAGE")
@@ -162,19 +165,16 @@ func TestGuidedInit(t *testing.T) {
 	ws := filepath.Join(s.root, "created")
 
 	var before map[string]bool
-	answers := []string{ws, "y", "github.com", "", "", "", "", ""}
+	// The workspace (created on y), one domain and no more, egress closed,
+	// the default limits and name, then no runtimes.
+	answers := []string{ws, "y", "github.com", "", "", "", "", "", ""}
+	answers = append(answers, noRuntimes()...)
 	if build {
 		before = imageIDs(t)
-		// No runtimes, the reference image alone: n to each runtime asked.
-		answers = append(answers, "build")
-		for _, r := range images.Catalog {
-			if r.Requires == "" {
-				answers = append(answers, "n")
-			}
-		}
-		answers = append(answers, "y", "y")
+		answers = append(answers, "y", "y") // build, review
 	} else {
-		answers = append(answers, image, "y")
+		recordAsBuild(t, s, imageID(t, image))
+		answers = append(answers, "y") // review: the record is reused
 	}
 	out, code := s.wardenTTY(t, 30*time.Minute, answers, "init")
 	t.Logf("terminal:\n%s", out)
@@ -203,14 +203,14 @@ func TestGuidedInit(t *testing.T) {
 	}
 	if !build {
 		id := imageID(t, image)
-		if c.Controller.Image != id {
-			t.Errorf("controller.image %s, want %s", c.Controller.Image, id)
+		if c.Controller.Image != id || !strings.Contains(out, "✓ controller image "+id+" (reference build of ") || strings.Contains(out, "building") {
+			t.Errorf("controller.image %s, want %s reused", c.Controller.Image, id)
 		}
 		return
 	}
 
 	// The build path: the image meets the contract, and a second guided
-	// init offers it as the default without rebuilding.
+	// init reuses it without rebuilding.
 	built := c.Controller.Image
 	if !before[built] {
 		t.Cleanup(func() { removeImage(t, built) })
@@ -229,9 +229,11 @@ func TestGuidedInit(t *testing.T) {
 	if err := os.Remove(s.configFile()); err != nil {
 		t.Fatal(err)
 	}
-	out, code = s.wardenTTY(t, 5*time.Minute, []string{ws, "", "", "", "", "", "", "y"}, "init")
+	// The workspace, no domains, egress closed, defaults, no runtimes, y.
+	second := append([]string{ws, "", "", "", "", "", ""}, noRuntimes()...)
+	out, code = s.wardenTTY(t, 5*time.Minute, append(second, "y"), "init")
 	t.Logf("second run:\n%s", out)
-	if code != 0 || !strings.Contains(out, `"build" [`+built+`]: `) || strings.Contains(out, "building") {
+	if code != 0 || !strings.Contains(out, "✓ controller image "+built+" (reference build of ") || strings.Contains(out, "building") {
 		t.Fatalf("second guided init: exit %d", code)
 	}
 	if s.loadConfig(t).Controller.Image != built {
@@ -250,7 +252,9 @@ func TestGuidedInitReviewNo(t *testing.T) {
 	}
 	requireLocal(t, images.RuntimeImage)
 	s := newSandbox(t)
-	out, code := s.wardenTTY(t, 2*time.Minute, []string{s.ws, "", "", "", "", "", image, "n"}, "init")
+	recordAsBuild(t, s, imageID(t, image))
+	answers := append([]string{s.ws, "", "", "", "", "", ""}, noRuntimes()...)
+	out, code := s.wardenTTY(t, 2*time.Minute, append(answers, "n"), "init")
 	if code != 1 || !strings.Contains(out, "nothing written") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
@@ -299,5 +303,36 @@ func removeImage(t *testing.T, id string) {
 	defer cancel()
 	if _, stderr, code, err := dockerRunner(t).Run(ctx, []string{"image", "rm", id}, nil); err != nil || code != 0 {
 		t.Errorf("docker image rm %s: %v exit %d %s", id, err, code, stderr)
+	}
+}
+
+// noRuntimes is Enter to each runtime question guided init asks: no runtime
+// without a usable record, and the same answer keeps a recorded build that
+// has none.
+func noRuntimes() []string {
+	var a []string
+	for _, r := range images.Catalog {
+		if r.Requires == "" {
+			a = append(a, "")
+		}
+	}
+	return a
+}
+
+// recordAsBuild records id in the sandbox as Warden's reference build with
+// no runtimes, as a guided init that built it would. Guided init has had no
+// image question since the init change, so this is how a test hands it an
+// existing image (CONTROLLER_IMAGE) without building. The image should be
+// a build of this commit's reference Dockerfile: init still holds it to the
+// contract, but nothing can check which Dockerfile built it.
+func recordAsBuild(t *testing.T, s sandbox, id string) {
+	t.Helper()
+	dir := filepath.Join(s.state, "warden")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rec := refimage.Record{ImageID: id, DockerfileSHA256: images.DockerfileSHA256(), Runtimes: []string{}, BuiltAt: time.Now().UTC()}
+	if err := refimage.SaveRecord(dir, rec); err != nil {
+		t.Fatal(err)
 	}
 }
