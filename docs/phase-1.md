@@ -58,7 +58,7 @@ Exit codes: 0 success, 1 a check failed or the operation failed, 2 usage error.
    change: it prints the old and new values and asks `Re-pin to the new daemon? [y/N]` (on stderr).
    Anything but `y` keeps the old pin and exits 1. This happens only after every other check passes.
 
-`check` runs the same checks plus `controller.image`, `daemon.pin`, `host.ports` and `egress.open`, read-only: it creates nothing, and fails with
+`check` runs the same checks plus `controller.image`, `controller.claude-version`, `daemon.pin`, `host.ports` and `egress.open`, read-only: it creates nothing, and fails with
 "run warden init" if a directory or the state file is missing. It writes nothing.
 
 `state.json` (0600, written atomically) holds:
@@ -593,6 +593,7 @@ shown in check details and recorded in state; only the engine version can warn.
 |---|---|---|
 | daemon.reachable | The configured socket answers | fail |
 | controller.image | On `check`/`up` (phase 1b): `controller.image` is local and passes the controller image contract, the same check the guided `init` runs. Not on `init`, whose example config holds a placeholder image | fail |
+| controller.claude-version | On `check`/`up` (an update notice, decided in review): when `controller.image` is the recorded reference build, its Claude Code version equals the configured channel's current one, from the lookup in "Reference controller image". Passes with "Claude Code <version> (<channel>), up to date", or "not Warden's reference build; not checked" for any other image. Never fails: it says nothing about the sandbox | warn: "Claude Code <new> (<channel>) is available; the image has <old>", with the fix: run `warden build`, then `warden up`. Also warn, with the error, when the lookup fails |
 | daemon.mode | `SecurityOptions` has no `name=rootless` and no `name=userns` | fail: "not supported in v1" |
 | daemon.cgroup | `CgroupVersion` is `2` | fail |
 | daemon.seccomp | `SecurityOptions` has `name=seccomp` | fail |
@@ -731,6 +732,9 @@ Precisely (decided in the M5 review):
     `docker build` uses only when the buildx plugin is installed (`docker-buildx` for Debian and
     Ubuntu's `docker.io`, `docker-buildx-plugin` for Docker's `docker-ce`); the legacy builder has no
     `ADD --checksum`, `ADD --chmod` or `TARGETARCH`. Warden itself doesn't need buildx.
+- **Update notices**: `check` and `up` run `controller.claude-version` (see "Checks"); `up`
+  prints its warning on stderr before the compose file, and goes on. It is the only check that uses
+  the network from the host besides the canary.
 - **`warden build`** rebuilds without deleting the config. It needs the config and the pin, runs
   guided `init`'s step 6 against them (the runtime and registry questions with the record's
   defaults, the lookup, the summary and `Build it now? [y/N]`, or "already up to date" when the
@@ -740,7 +744,9 @@ Precisely (decided in the M5 review):
   starts the new image, and its own diff shows the new ID. It needs a terminal.
 - **Tests** for the version: the lookup accepts exactly the version pattern (each malformed body,
   an HTTP error and a timeout refuse to build); the build arguments; reuse and the warning when the
-  lookup fails; `warden build`'s diff, `n` writing nothing, and "already up to date". The live build
+  lookup fails; `warden build`'s diff, `n` writing nothing, and "already up to date"; `controller.claude-version`
+  passing, warning for a newer version and for a failed lookup, and not checking a non-reference
+  image. The live build
   test (`WARDEN_E2E_BUILD=1`) then requires `claude --version` in the built image to report the
   looked-up version, and a build with a wrong key checksum or a corrupted manifest signature to fail.
 - **No `curl` or installer script** in the image; `ca-certificates`, `git`, `ripgrep`, `less`,
