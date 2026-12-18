@@ -34,6 +34,7 @@ func testParams() Params {
 		Workspace:         "/srv/repo",
 		AgentHome:         "/srv/share/warden/agents/controller",
 		RemoteControlName: "warden",
+		MaxSessions:       2,
 		Resources:         hardening.Resources{MemoryMB: 1536, CPUs: 1.5, Pids: 512},
 		Host:              hardening.Host{MPTCP: hardening.MPTCPPresent},
 	}
@@ -80,10 +81,11 @@ func TestProject(t *testing.T) {
 	if !f.Networks["sandbox"].Internal || f.Networks["sandbox"].Name != SandboxNet || f.Networks["egress"].Internal {
 		t.Errorf("networks %+v", f.Networks)
 	}
-	if strings.Join(c.Entrypoint, " ") != "claude" || strings.Join(c.Command, " ") != "--remote-control warden" {
+	if strings.Join(c.Entrypoint, " ") != "claude" || strings.Join(c.Command, " ") != "remote-control --name warden --spawn=worktree --capacity 2" {
 		t.Errorf("controller command %v %v", c.Entrypoint, c.Command)
 	}
-	if !c.TTY || !c.StdinOpen || strings.Join(c.DependsOn, ",") != "proxy" {
+	// No terminal: an unanswered question ends the server (fail closed).
+	if c.TTY || c.StdinOpen || strings.Join(c.DependsOn, ",") != "proxy" {
 		t.Errorf("controller tty %v stdin %v depends %v", c.TTY, c.StdinOpen, c.DependsOn)
 	}
 	want := []compose.Bind{
@@ -128,6 +130,9 @@ func TestProjectRefuses(t *testing.T) {
 		"relative home":      func(p *Params) { p.AgentHome = "agents/controller" },
 		"no binary":          func(p *Params) { p.Binary = "" },
 		"no name":            func(p *Params) { p.RemoteControlName = "" },
+		"flag name":          func(p *Params) { p.RemoteControlName = "--help" },
+		"no sessions":        func(p *Params) { p.MaxSessions = 0 },
+		"too many sessions":  func(p *Params) { p.MaxSessions = 9 },
 		"root":               func(p *Params) { p.UID = 0 },
 		"no allowlist":       func(p *Params) { p.Allow = nil },
 		"no resources":       func(p *Params) { p.Resources = hardening.Resources{} },
