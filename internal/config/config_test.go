@@ -252,6 +252,27 @@ func TestRemoteControlName(t *testing.T) {
 	}
 }
 
+func TestMaxSessions(t *testing.T) {
+	c, err := Parse(mutate(t, func(m map[string]any) { delete(sub(m, "controller"), "max_sessions") }))
+	if err != nil || c.Controller.MaxSessions != nil || c.Controller.Sessions() != DefaultSessions {
+		t.Fatalf("absent: %v %v", c, err)
+	}
+	for _, n := range []int{1, 2, 8} {
+		c, err := Parse(mutate(t, func(m map[string]any) { sub(m, "controller")["max_sessions"] = n }))
+		if err != nil || c.Controller.Sessions() != n {
+			t.Errorf("%d: %v %v", n, c, err)
+		}
+	}
+	for _, n := range []any{0, -1, 9, 100} {
+		expectError(t, mutate(t, func(m map[string]any) { sub(m, "controller")["max_sessions"] = n }), "controller.max_sessions: must be between 1 and 8")
+	}
+	for _, v := range []any{"2", 2.5, true} {
+		if _, err := Parse(mutate(t, func(m map[string]any) { sub(m, "controller")["max_sessions"] = v })); err == nil {
+			t.Errorf("%v: accepted", v)
+		}
+	}
+}
+
 func TestResources(t *testing.T) {
 	set := func(k string, v any) []byte {
 		return mutate(t, func(m map[string]any) { sub(sub(m, "controller"), "resources")[k] = v })
