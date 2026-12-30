@@ -26,13 +26,14 @@
       "restart": "no",
       "pull_policy": "never",
       "container_name": "warden-controller",
+      "hostname": "warden",
       "image": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
       "entrypoint": [
         "claude"
       ],
       "command": [
         "remote-control",
-        "--name",
+        "--remote-control-session-name-prefix",
         "warden",
         "--spawn=worktree",
         "--capacity",

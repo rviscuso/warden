@@ -142,6 +142,12 @@ func TestInvariants(t *testing.T) {
 		"tty string":        func(_, s map[string]any) { s["tty"] = "true" },
 		"stdin_open false":  func(_, s map[string]any) { s["stdin_open"] = false },
 		"stdin_open number": func(_, s map[string]any) { s["stdin_open"] = 1 },
+		"hostname empty":    func(_, s map[string]any) { s["hostname"] = "" },
+		"hostname upper":    func(_, s map[string]any) { s["hostname"] = "Warden" },
+		"hostname dot":      func(_, s map[string]any) { s["hostname"] = "w.example.com" },
+		"hostname flag":     func(_, s map[string]any) { s["hostname"] = "-x" },
+		"hostname long":     func(_, s map[string]any) { s["hostname"] = strings.Repeat("a", 64) },
+		"hostname number":   func(_, s map[string]any) { s["hostname"] = 7 },
 		"sysctls missing":   func(_, s map[string]any) { delete(s, "sysctls") },
 		"sysctls empty":     func(_, s map[string]any) { s["sysctls"] = map[string]any{} },
 		"mptcp on":          func(_, s map[string]any) { s["sysctls"] = map[string]any{"net.mptcp.enabled": "1"} },
@@ -475,6 +481,15 @@ func TestPortsRefused(t *testing.T) {
 	} {
 		if err := Validate(mutate(t, fn), portsPolicy()); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// A hostname that is one lowercase label is accepted on any service.
+func TestHostname(t *testing.T) {
+	for _, h := range []string{"w-discogs-chat", "a", strings.Repeat("a", 63)} {
+		if err := Validate(mutate(t, func(_, s map[string]any) { s["hostname"] = h }), pol); err != nil {
+			t.Errorf("%q: %v", h, err)
 		}
 	}
 }

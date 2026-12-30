@@ -11,7 +11,7 @@ import (
 
 // serverArgs is the sign-in container's server: the controller's own flags
 // plus --no-create-session-in-dir.
-var serverArgs = []string{"remote-control", "--name", "warden", "--spawn=worktree", "--capacity", "2", "--no-create-session-in-dir"}
+var serverArgs = []string{"remote-control", "--remote-control-session-name-prefix", "warden", "--spawn=worktree", "--capacity", "2", "--no-create-session-in-dir"}
 
 // loginHost is an upHost on a terminal, not signed in; auth login signs it
 // in.
