@@ -88,21 +88,33 @@ beyond its directories. The guided setup runs only when `config.json` is missing
 Order:
 
 1. **Workspace** `[<current directory>]`: the default is shown only if the current directory passes
-   mount validation. An existing path must pass mount validation. A path that doesn't exist is
-   checked before anything is created: its parent must exist, be a directory and be the user's,
-   and the would-be path (resolved parent plus the last component) must pass every forbidden-path
-   rule. Then: `Create it and run git init? [y/N]`. Anything but `y` asks for the workspace again.
-   On `y`:
-   - `os.Mkdir` of the last component only, mode 0700; the directory must then be empty;
+   mount validation. An existing path must pass mount validation, then the `workspace.git` rule
+   (changed after the first live runs, which hit `workspace.git` only after the config was
+   written): a real `.git` directory is used as it is; a `.git` file or symlink is refused (use the
+   repository's own folder) and the workspace is asked again; with no `.git` at all,
+   `<path> is not a git repository. Run git init in it? [Y/n]`. Enter or `y` runs the `git init`
+   below in that folder; `n` asks for the workspace again; without git it is refused with
+   "install git, or pick a repository". After it, `✓ git init in <path> (branch main); make the
+   first commit from your first session`. A failed `git init` stops `init`
+   (exit 1), nothing written.
+   A path that doesn't exist is checked before anything is created: its parent must exist, be a
+   directory and be the user's, and the would-be path (resolved parent plus the last component)
+   must pass every forbidden-path rule. Then: `Create it and run git init? [y/N]`. Anything but `y`
+   asks for the workspace again. On `y`:
+   - `os.Mkdir` of the last component only, mode 0700, which fails if anything is there;
    - `git init -q -b main --template= <path>` on the host, the only time Warden ever runs git on
-     the host, and only in that folder it has just created. `git` comes from a fixed path list
-     (`/usr/bin/git`, `/usr/local/bin/git`), argv only, 30 s timeout, working directory `/`, with a
-     clean environment: `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, `HOME`, `GIT_CONFIG_NOSYSTEM=1`,
+     the host, and only in a folder with no `.git`. Warden first makes `<path>/.git` itself with
+     `mkdir` (0700), which fails if anything is there, even a dangling symlink; so git writes only
+     into a directory Warden has just made and never reads a `.git` someone else wrote, and `git
+     init` reads nothing else in the folder. If git fails, that `.git` is removed, so a half-made
+     repository can't pass `workspace.git`. `git` comes from a fixed path list (`/usr/bin/git`,
+     `/usr/local/bin/git`), argv only, 30 s timeout, working directory `/`, with a clean
+     environment: `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, `HOME`, `GIT_CONFIG_NOSYSTEM=1`,
      `GIT_CONFIG_GLOBAL=/dev/null`. So no system or user git config and no hook template applies;
    - mount validation runs again on the created folder;
    - if any step fails, `init` stops (exit 1) with the error and the folder's path; Warden never
      removes a folder.
-   Warden never runs git in an existing workspace.
+   Warden never runs git where a `.git` already is.
 2. **Allowed domains** (changed after the first live runs: the same entries as `warden egress`):
    - `api.anthropic.com` and `platform.claude.com` are always included and printed as such.
    - `Add domains (Enter to finish):` repeats. A line may hold several entries separated by spaces,
@@ -245,7 +257,7 @@ internal/compose/      typed compose file, Render (the only producer of compose 
 internal/canary/       the in-container probe (warden probe), its output format, the canary project
 internal/wardenbin/    copy and verify the warden binary under <state>/bin/
 internal/netx/         the one way Warden opens a listener: MPTCP off (netx.Listen)
-internal/gitinit/      the one host git run: git init in a folder Warden has just created
+internal/gitinit/      the one host git run: git init, at init, in a folder with no .git
 internal/refimage/     build the reference controller image, the image contract check, the build record
 internal/termsafe/     strip control characters from untrusted output before it reaches the terminal
 internal/controller/   compose generation, up/down/status/logs, post-start verification, RC URL

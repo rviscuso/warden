@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -197,7 +198,8 @@ func (g *guide) policy() mounts.Policy {
 }
 
 // workspace asks for the workspace and returns its resolved path. A path
-// that doesn't exist is created, with git init, only on "y".
+// that doesn't exist is created, with git init, only on "y"; an existing
+// folder with no .git gets git init on "y" or Enter (see repo).
 func (g *guide) workspace() (string, error) {
 	def := ""
 	if g.cwd != "" {
@@ -226,6 +228,13 @@ func (g *guide) workspace() (string, error) {
 			w, err := mounts.ValidateWorkspace(ans, g.policy())
 			if err != nil {
 				g.refuse("%s", workspaceHint(err, g.home))
+				continue
+			}
+			ok, err := g.repo(w)
+			if err != nil {
+				return "", err
+			}
+			if !ok {
 				continue
 			}
 			return w, nil
@@ -260,6 +269,40 @@ func (g *guide) workspace() (string, error) {
 		g.say("  ✓ created %s (git init, branch main)", w)
 		return w, nil
 	}
+}
+
+// repo makes sure the existing workspace w is a repository root, which the
+// workspace.git check requires. With no .git it offers git init, Enter
+// meaning yes; on no it returns false and the workspace is asked again.
+// Anything else at .git (a file, a symlink) is refused: Warden never runs
+// git where a .git already is. A failed git init stops init.
+func (g *guide) repo(w string) (bool, error) {
+	p := filepath.Join(w, ".git")
+	fi, err := os.Lstat(p)
+	switch {
+	case err == nil && fi.IsDir():
+		return true, nil
+	case err == nil:
+		g.refuse("%s is not a directory (a symlink, or a git worktree's .git file): use the repository's own folder", p)
+		return false, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		g.refuse("%s: %v", p, err)
+		return false, nil
+	}
+	git, err := gitinit.Find(g.e.gitPaths)
+	if err != nil {
+		g.refuse("%s is not a git repository, and %v: install git, or pick a repository", w, err)
+		return false, nil
+	}
+	ok, err := g.yesDefault(fmt.Sprintf("%s is not a git repository. Run git init in it?", w), true)
+	if err != nil || !ok {
+		return false, err
+	}
+	if err := g.e.gitInit(g.ctx, git, w, g.home); err != nil {
+		return false, fmt.Errorf("%w (%s is unchanged)", err, w)
+	}
+	g.say("  ✓ git init in %s (branch main); make the first commit from your first session", w)
+	return true, nil
 }
 
 // workspaceHint is a refusal plus how to pick a folder that works.
