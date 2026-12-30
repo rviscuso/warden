@@ -188,7 +188,7 @@ func TestGuidedInit(t *testing.T) {
 	}
 	c := s.loadConfig(t)
 	if c.Controller.Workspace != ws || strings.Join(c.Egress.Allow, ",") != "api.anthropic.com,platform.claude.com,github.com" ||
-		c.Controller.RemoteControlName != "warden" || c.Controller.Resources != (config.Resources{MemoryMB: 1536, CPUs: 1.5, PIDs: 512}) {
+		c.Controller.RemoteControlName != "w-created" || c.Controller.Resources != (config.Resources{MemoryMB: 1536, CPUs: 1.5, PIDs: 512}) {
 		t.Errorf("config %+v", c)
 	}
 	head, err := os.ReadFile(filepath.Join(ws, ".git", "HEAD"))

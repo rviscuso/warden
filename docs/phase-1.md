@@ -126,7 +126,10 @@ Order:
      as `warden egress open` sets it; the list is still written and applies after
      `warden egress reset`. Anything else leaves egress closed.
 3. **Limits**: `Memory in MB [1536]`, `CPUs [1.5]`, `Process limit [512]`, each with its range.
-4. **Remote Control name** `[warden]`.
+4. **Remote Control name**, default `w-` and the workspace folder's name (changed after the first
+   live runs, was `warden`): lowercased, every other character `remote_control_name` doesn't allow
+   becomes `-`, cut to 63 characters, any trailing `-` removed, so `/home/u/code/discogs-chat` offers
+   `[w-discogs-chat]`.
 5. **Runtime image**: the busybox digest pinned in code (`images.RuntimeImage`). There is no prompt
    for it and no config field. If it is local: one line, `✓ runtime image <ref>`. If not:
    `✗ runtime image not on this machine.`, the command `docker pull <ref>`, then

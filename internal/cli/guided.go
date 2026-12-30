@@ -35,7 +35,31 @@ var (
 	guidedResources = config.Resources{MemoryMB: 1536, CPUs: 1.5, PIDs: 512}
 )
 
-const guidedName = "warden"
+// guidedName is the Remote Control name offered by default: "w-" and the
+// workspace folder's name, lowercased, every other character the name rule
+// doesn't allow ('.', '_', a space, non-ASCII) replaced by '-', cut to 63
+// characters and with any trailing '-' removed, since a hostname label
+// can't end with one. It always passes the rule (it starts with "w"), and
+// askValid checks it anyway.
+func guidedName(workspace string) string {
+	var b strings.Builder
+	b.WriteString("w-")
+	for _, r := range filepath.Base(workspace) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			b.WriteRune(r)
+		case r >= 'A' && r <= 'Z':
+			b.WriteRune(r + ('a' - 'A'))
+		default:
+			b.WriteByte('-')
+		}
+	}
+	name := b.String()
+	if len(name) > 63 {
+		name = name[:63]
+	}
+	return strings.TrimRight(name, "-")
+}
 
 // errNoInput ends the guided init at EOF: nothing is written.
 var errNoInput = errors.New("no input")
@@ -147,7 +171,7 @@ func (g *guide) run() error {
 	if err != nil {
 		return err
 	}
-	name, err := g.askValid("Remote Control name", guidedName, func(s string) error {
+	name, err := g.askValid("Remote Control name", guidedName(ws), func(s string) error {
 		if config.ValidateRemoteControlName(s) != nil {
 			return fmt.Errorf("%q: use lowercase letters, digits and '-', at most 63, starting and ending with a letter or digit, such as w-my-repo", s)
 		}

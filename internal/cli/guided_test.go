@@ -148,7 +148,7 @@ func TestGuidedInit(t *testing.T) {
 		"Add Python (",
 		"Write it to " + filepath.Join(h.configDir(), "config.json") + " (mode 0600)? [y/N] ",
 		"Memory in MB (256-65536) [1536]: ",
-		"Remote Control name [warden]: ",
+		"Remote Control name [w-ws]: ",
 		"Add domains (Enter to finish): ",
 	} {
 		if !strings.Contains(r.stderr, want) {
@@ -160,7 +160,7 @@ func TestGuidedInit(t *testing.T) {
 	}
 	c := h.readConfig()
 	if c.Controller.Workspace != h.ws || c.Controller.Image != ctrlID || c.Docker.Socket != h.sock ||
-		c.Controller.RemoteControlName != "warden" || c.Controller.Resources != (config.Resources{MemoryMB: 1536, CPUs: 1.5, PIDs: 512}) ||
+		c.Controller.RemoteControlName != "w-ws" || c.Controller.Resources != (config.Resources{MemoryMB: 1536, CPUs: 1.5, PIDs: 512}) ||
 		strings.Join(c.Egress.Allow, ",") != "api.anthropic.com,platform.claude.com,github.com,.githubusercontent.com" {
 		t.Errorf("config %+v", c)
 	}
@@ -939,4 +939,26 @@ func TestGuidedGitInitExistingFails(t *testing.T) {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
 	h.noConfig()
+}
+
+// The Remote Control name offered is "w-" and the workspace folder's name,
+// made valid: lowercased, other characters become '-', cut to 63, no
+// trailing '-'.
+func TestGuidedName(t *testing.T) {
+	long := strings.Repeat("a", 70)
+	for ws, want := range map[string]string{
+		"/home/u/code/discogs-chat": "w-discogs-chat",
+		"/home/u/code/My Repo":      "w-my-repo",
+		"/home/u/code/v1.2_x":       "w-v1-2-x",
+		"/home/u/code/café":         "w-caf",
+		"/home/u/code/repo-":        "w-repo",
+		"/home/u/code/" + long:      "w-" + long[:61],
+	} {
+		if got := guidedName(ws); got != want {
+			t.Errorf("guidedName(%q) = %q, want %q", ws, got, want)
+		}
+		if config.ValidateRemoteControlName(guidedName(ws)) != nil {
+			t.Errorf("guidedName(%q) is not a valid name", ws)
+		}
+	}
 }
