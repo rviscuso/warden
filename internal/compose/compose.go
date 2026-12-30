@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -30,14 +31,18 @@ type File struct {
 // embedded hardening.Fields.
 type Service struct {
 	hardening.Fields
-	ContainerName string            `json:"container_name"`
-	Image         string            `json:"image"`
-	Entrypoint    []string          `json:"entrypoint"`
-	Command       []string          `json:"command"`
-	Environment   map[string]string `json:"environment,omitempty"`
-	Networks      []string          `json:"networks"`
-	Volumes       []Bind            `json:"volumes,omitempty"`
-	DependsOn     []string          `json:"depends_on,omitempty"`
+	ContainerName string `json:"container_name"`
+	// Hostname, if set, must be one RFC 1123 label (Validate). The
+	// controller's is its Remote Control name: the Claude app shows it
+	// beside the folder, and it starts the names of untitled sessions.
+	Hostname    string            `json:"hostname,omitempty"`
+	Image       string            `json:"image"`
+	Entrypoint  []string          `json:"entrypoint"`
+	Command     []string          `json:"command"`
+	Environment map[string]string `json:"environment,omitempty"`
+	Networks    []string          `json:"networks"`
+	Volumes     []Bind            `json:"volumes,omitempty"`
+	DependsOn   []string          `json:"depends_on,omitempty"`
 	// An interactive terminal, for the sign-in service of warden login alone
 	// (Policy.TerminalService).
 	// Validate accepts only true.
@@ -47,6 +52,9 @@ type Service struct {
 	// exactly Policy.Ports. Make them with Published.
 	Ports []PortMapping `json:"ports,omitempty"`
 }
+
+// hostnameLabel is one RFC 1123 hostname label.
+var hostnameLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // LoopbackIP is the only host address a port is ever published on.
 const LoopbackIP = "127.0.0.1"
@@ -257,7 +265,7 @@ var (
 		"pids_limit", "init", "ipc", "cgroup", "restart", "pull_policy",
 		"container_name", "image", "entrypoint", "command", "networks",
 	}
-	allowedKeys = append(append([]string(nil), requiredKeys...), "environment", "volumes", "depends_on", "sysctls", "tty", "stdin_open", "ports")
+	allowedKeys = append(append([]string(nil), requiredKeys...), "environment", "volumes", "depends_on", "sysctls", "tty", "stdin_open", "ports", "hostname")
 )
 
 func validateService(m map[string]any, nets, svcs map[string]any, p Policy) error {
@@ -312,6 +320,11 @@ func validateService(m map[string]any, nets, svcs map[string]any, p Policy) erro
 
 	if s, ok := m["container_name"].(string); !ok || s == "" {
 		return errors.New("container_name must be a non-empty string")
+	}
+	if v, ok := m["hostname"]; ok {
+		if s, _ := v.(string); !hostnameLabel.MatchString(s) {
+			return fmt.Errorf("hostname %v: must be one label of lowercase letters, digits and '-', at most 63 characters", v)
+		}
 	}
 	img, _ := m["image"].(string)
 	if err := config.ValidateImage(img); err != nil {

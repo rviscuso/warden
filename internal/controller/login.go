@@ -67,6 +67,7 @@ func LoginProject(p Params) (compose.File, error) {
 			LoginService: {
 				Fields:        h,
 				ContainerName: LoginName,
+				Hostname:      p.RemoteControlName, // as the server's, so its questions match
 				Image:         p.Image,
 				Entrypoint:    []string{"claude"},
 				Command:       []string{"auth", "status"},

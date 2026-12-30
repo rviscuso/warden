@@ -127,9 +127,11 @@ type Params struct {
 }
 
 // ServerCommand is the controller's command after its entrypoint, claude:
-// a Remote Control server named name, each session after the first in its
-// own git worktree, at most sessions at once. warden login runs the same,
-// so Claude Code asks its questions about exactly this server.
+// a Remote Control server whose sessions are named "<name>-<two words>"
+// until Claude Code titles them (no --name: that would fix the first
+// session's name), each session after the first in its own git worktree,
+// at most sessions at once. warden login runs the same, so Claude Code asks
+// its questions about exactly this server.
 func ServerCommand(name string, sessions int) ([]string, error) {
 	if config.ValidateRemoteControlName(name) != nil {
 		return nil, fmt.Errorf("controller: remote_control_name %q is not valid", name)
@@ -137,7 +139,7 @@ func ServerCommand(name string, sessions int) ([]string, error) {
 	if sessions < config.MinSessions || sessions > config.MaxSessions {
 		return nil, fmt.Errorf("controller: max_sessions %d is not between %d and %d", sessions, config.MinSessions, config.MaxSessions)
 	}
-	return []string{"remote-control", "--name", name, "--spawn=worktree", "--capacity", strconv.Itoa(sessions)}, nil
+	return []string{"remote-control", "--remote-control-session-name-prefix", name, "--spawn=worktree", "--capacity", strconv.Itoa(sessions)}, nil
 }
 
 // Project builds up's compose project.
@@ -170,6 +172,7 @@ func Project(p Params) (compose.File, error) {
 			"controller": {
 				Fields:        h,
 				ContainerName: ControllerName,
+				Hostname:      p.RemoteControlName,
 				Image:         p.Image,
 				Entrypoint:    []string{"claude"},
 				Command:       command,
