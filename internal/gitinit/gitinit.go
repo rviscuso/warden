@@ -1,13 +1,15 @@
 // Package gitinit runs the only git command Warden ever runs on the host:
-// git init in a folder Warden has just created, before any agent has run
-// in it (DESIGN.md, section 2). Every later git operation runs in a
-// sandboxed container.
+// git init, at warden init, in a workspace folder with no .git (one Warden
+// has just created, or an existing one the user agreed to), into a .git
+// Warden creates itself (DESIGN.md, section 2). Every later git operation
+// runs in a sandboxed container.
 package gitinit
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,20 +48,24 @@ func Env(home string) []string {
 	}
 }
 
-// Init runs "git init -q -b main --template= <dir>" with binary. dir must
-// be absolute and an empty directory: Init refuses anything else, so it
-// can never run in a folder that has content. --template= (empty) means no
-// hook or other template files are copied in.
+// Init runs "git init -q -b main --template= <dir>" with binary, in a
+// folder that has no .git. Init first creates <dir>/.git itself, empty and
+// 0700, with mkdir: that fails if anything is there (a directory, a file, a
+// symlink, even a dangling one), so git only ever writes into a directory
+// Warden has just made, and never reads a .git anyone else wrote. git init
+// reads nothing else in the folder. --template= (empty) means no hook or
+// other template files are copied in. If git fails, the .git Init made is
+// removed, so a half-made repository can't pass the workspace.git check.
 func Init(ctx context.Context, binary, dir, home string) error {
 	if !filepath.IsAbs(dir) || !filepath.IsAbs(binary) || !filepath.IsAbs(home) {
 		return errors.New("git init: paths must be absolute")
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	gitDir := filepath.Join(dir, ".git")
+	if err := os.Mkdir(gitDir, 0o700); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("git init: %s already exists; Warden runs git only where there is no .git", gitDir)
+		}
 		return fmt.Errorf("git init: %w", err)
-	}
-	if len(entries) != 0 {
-		return fmt.Errorf("git init: %s is not empty; Warden runs git only in a folder it has just created", dir)
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
@@ -68,6 +74,7 @@ func Init(ctx context.Context, binary, dir, home string) error {
 	cmd.Dir = "/"
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		os.RemoveAll(gitDir)
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
 			msg = err.Error()

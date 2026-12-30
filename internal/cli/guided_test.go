@@ -856,3 +856,87 @@ func TestGuidedTagsTheBuild(t *testing.T) {
 		t.Fatalf("record %+v", rec)
 	}
 }
+
+// An existing folder with no .git: Enter runs git init in it, and init
+// goes on with it as the workspace.
+func TestGuidedGitInitsExistingFolder(t *testing.T) {
+	h := newHost(t)
+	old := filepath.Join(h.root, "old-repo")
+	os.Mkdir(old, 0o700)
+	os.WriteFile(filepath.Join(old, "notes.md"), []byte("x\n"), 0o600)
+	h.guided(old, "", "", "", "", "", "", "", "", "", "", "", "y")
+	r := h.run("init")
+	if r.code != 0 {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	for _, want := range []string{old + " is not a git repository. Run git init in it? [Y/n] ", "✓ git init in " + old + " (branch main)"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr lacks %q", want)
+		}
+	}
+	if len(h.gits) != 1 || h.gits[0] != old || h.readConfig().Controller.Workspace != old {
+		t.Fatalf("git %v, workspace %s", h.gits, h.readConfig().Controller.Workspace)
+	}
+}
+
+// n to git init asks for the workspace again; nothing runs in that folder.
+func TestGuidedGitInitDeclined(t *testing.T) {
+	h := newHost(t)
+	old := filepath.Join(h.root, "old-repo")
+	os.Mkdir(old, 0o700)
+	h.guided(old, "n", h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+	r := h.run("init")
+	if r.code != 0 || len(h.gits) != 0 || h.readConfig().Controller.Workspace != h.ws {
+		t.Fatalf("exit %d, git %v\n%s", r.code, h.gits, r.stderr)
+	}
+}
+
+// A .git that is a file or a symlink is refused, and git never runs.
+func TestGuidedRefusesOddGit(t *testing.T) {
+	for name, mk := range map[string]func(p string){
+		"file":    func(p string) { os.WriteFile(p, []byte("gitdir: /elsewhere\n"), 0o600) },
+		"symlink": func(p string) { os.Symlink("/elsewhere", p) },
+	} {
+		h := newHost(t)
+		old := filepath.Join(h.root, "old-repo")
+		os.Mkdir(old, 0o700)
+		mk(filepath.Join(old, ".git"))
+		h.guided(old, h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+		r := h.run("init")
+		if r.code != 0 || len(h.gits) != 0 || !strings.Contains(r.stderr, filepath.Join(old, ".git")+" is not a directory") {
+			t.Fatalf("%s: exit %d, git %v\n%s", name, r.code, h.gits, r.stderr)
+		}
+	}
+}
+
+// Without git, an existing folder with no .git is refused, not changed.
+func TestGuidedExistingFolderNoGit(t *testing.T) {
+	h := newHost(t)
+	os.Remove(filepath.Join(h.root, "bin/git"))
+	old := filepath.Join(h.root, "old-repo")
+	os.Mkdir(old, 0o700)
+	h.guided(old, h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+	r := h.run("init")
+	if r.code != 0 || !strings.Contains(r.stderr, old+" is not a git repository, and git not found") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	if _, err := os.Lstat(filepath.Join(old, ".git")); !os.IsNotExist(err) {
+		t.Fatal(".git made without git")
+	}
+}
+
+// A failed git init in an existing folder stops init with nothing written.
+func TestGuidedGitInitExistingFails(t *testing.T) {
+	h := newHost(t)
+	old := filepath.Join(h.root, "old-repo")
+	os.Mkdir(old, 0o700)
+	h.guided(old, "y")
+	h.envHook = func(e *env) {
+		e.gitInit = func(context.Context, string, string, string) error { return errors.New("git init: boom") }
+	}
+	r := h.run("init")
+	if r.code != 1 || !strings.Contains(r.stderr, "git init: boom ("+old+" is unchanged)") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	h.noConfig()
+}
