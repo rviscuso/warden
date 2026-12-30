@@ -149,7 +149,7 @@ the recorded build or builds:
    for a runtime the usable reference build record has.
 2. For each chosen runtime, a separate question naming the exact hosts:
    `Allow the Python package index (pypi.org, files.pythonhosted.org)? [y/N]`. On `y` those hosts
-   are added to `egress.allow`, which the final review shows like every other change.
+   are added to `egress.allow`, like every other answer.
 
    | Runtime | Hosts |
    |---|---|

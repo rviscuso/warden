@@ -196,7 +196,7 @@ func (g *guide) run() error {
 		Egress:     config.Egress{Allow: allow, AllowAll: allowAll},
 		Controller: config.Controller{Image: image, Workspace: ws, RemoteControlName: name, Resources: res},
 	}
-	return g.review(cfg)
+	return g.write(cfg)
 }
 
 // askValid asks until check accepts the answer.
@@ -649,8 +649,10 @@ func (g *guide) tag(id, sum string) {
 	g.say("  ! could not tag it %s (%s); nothing else changes", name, firstNonEmpty(errString(err), fmt.Sprintf("exit %d: %s", code, strings.TrimSpace(string(stderr)))))
 }
 
-// review shows the config and writes exactly those bytes on "y".
-func (g *guide) review(cfg config.Config) error {
+// write writes the config with exclusive create. Nothing is shown or asked
+// (decided after the first live runs): every value in it is an answer just
+// given. It is parsed first, so init never writes what wouldn't load.
+func (g *guide) write(cfg config.Config) error {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
@@ -660,15 +662,6 @@ func (g *guide) review(cfg config.Config) error {
 		return err
 	}
 	file := g.dirs.ConfigFile()
-	g.say("")
-	g.e.stdout.Write(data)
-	ok, err := g.yes(fmt.Sprintf("Write it to %s (mode 0600)?", file))
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("nothing written")
-	}
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("write config: %w", err)
@@ -684,7 +677,7 @@ func (g *guide) review(cfg config.Config) error {
 		os.Remove(file)
 		return fmt.Errorf("write config: %w", err)
 	}
-	g.say("  ✓ wrote %s", file)
+	g.say("  ✓ config written to %s (mode 0600)", file)
 	return nil
 }
 
