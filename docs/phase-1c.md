@@ -86,6 +86,9 @@ The chosen instance is named on the first line of every command's output
   read from state and `docker inspect` by recorded ID, as `status` does. It needs no instance.
 - **`warden status`** outside any instance's workspace, with no `-i`, prints what `warden list`
   prints instead of failing.
+- **`warden down --all`** (decided in review): `down` for every instance, in name order, with no
+  instance needed. Each one is named as it goes; a failure for one doesn't stop the others, and
+  any failure makes the exit code 1. It never touches anything but instances' recorded projects.
 - Everything else is unchanged, per instance.
 
 ## Ports
@@ -96,15 +99,17 @@ chosen instance's own; a port another instance publishes fails with that instanc
 
 ## Existing setups
 
-A host with phase 1's `~/.config/warden/config.json` and no `instances/` directory has one unnamed
-instance. Commands refuse with the fix: run `warden down`, then `warden migrate <name>`.
+No migration (decided in review: starting over is fine). A host with phase 1's
+`~/.config/warden/config.json` and no `instances/` directory has an old setup. Every command
+refuses, before doing anything, with the exact steps:
 
-`warden migrate <name>` (new, one-off) needs the old layout, a valid name, no running `warden-*`
-containers from the old names, and a terminal. It prints every move and asks `Move them? [y/N]`:
-`config.json` → `instances/<name>.json`, the state's controller object, `compose/` and `incidents/`
-→ `instances/<name>/`, and `agents/controller/` → `agents/<name>/` (so the Claude login and the
-sessions' records come along). Every move is a `rename` within one filesystem; if any can't be,
-nothing is moved. The next `warden up` shows a diff with every Docker name changed.
+1. `docker compose -p warden down`, which stops the old containers (their names are phase 1's);
+2. move `~/.config/warden/config.json` aside;
+3. `warden init` in the workspace, which sets up a new instance; then `warden login` signs in again.
+
+The old agent home (`~/.local/share/warden/agents/controller/`) and the old state stay where they
+are, and the refusal says they can be deleted once the new instance works. Warden never deletes
+them itself.
 
 ## Tests
 
@@ -114,12 +119,7 @@ nothing is moved. The next `warden up` shows a diff with every Docker name chang
   no name; the golden file per instance.
 - Per-instance state and agent home; global pin, binary copies and reference build record.
 - `warden list`; `status` outside any workspace; `host.ports` naming the other instance.
-- `warden migrate`: each refusal, the moves, a cross-filesystem move refused with nothing moved.
+- An old setup refused by every command, with the three steps; `warden down --all` over several
+  instances, one failing and the others still stopped.
 - Live: two instances up at once, each verified, `check` passing for both, `down` of one leaving
   the other running.
-
-## Open questions
-
-1. Is `warden migrate` worth it, or is it simpler to start over (`warden down`, delete the old
-   config, `warden init`, and sign in again)? Migration keeps the Claude login and sessions.
-2. Should `warden down --all` exist, to stop every instance?
