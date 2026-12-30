@@ -107,7 +107,7 @@ func TestUpNotSignedIn(t *testing.T) {
 	if r.code != ExitFail || !strings.Contains(r.stderr, "Claude Code isn't signed in to Claude") || !strings.Contains(r.stderr, "fix: run warden login") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
-	if strings.Contains(r.stdout, "Compose file to apply") || h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
+	if strings.Contains(r.stdout, "First up: applying") || h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
 		t.Error("showed or applied the project")
 	}
 	if !h.called("compose", "-p", "warden-login", "down") {
@@ -118,7 +118,7 @@ func TestUpNotSignedIn(t *testing.T) {
 // up on a terminal offers to sign in; y signs in, then up goes on.
 func TestUpOffersSignIn(t *testing.T) {
 	h := loginHost(t)
-	h.stdin = "y\ny\n" // sign in, apply
+	h.stdin = "y\n" // sign in; a first up asks nothing more
 	r := h.run("up")
 	if r.code != ExitOK {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -126,9 +126,9 @@ func TestUpOffersSignIn(t *testing.T) {
 	if !strings.Contains(r.stderr, "Sign in to Claude now? [y/N] ") || !h.called(h.loginArgs(true, serverArgs...)...) || !strings.Contains(r.stdout, "Claude Code is running as \"warden\"") {
 		t.Fatalf("stderr:\n%s\nstdout:\n%s", r.stderr, r.stdout)
 	}
-	// Signed in before the compose file was shown.
-	if i, j := strings.Index(r.stderr, "Sign in to Claude now?"), strings.Index(r.stderr, "Apply? [y/N]"); i < 0 || j < i {
-		t.Errorf("order: sign-in at %d, apply at %d", i, j)
+	// Signed in, then the first up applied without another question.
+	if !strings.Contains(r.stdout, "First up: applying ") || strings.Contains(r.stderr, "Apply?") {
+		t.Errorf("first up after sign-in:\n%s\n%s", r.stdout, r.stderr)
 	}
 }
 
@@ -155,7 +155,7 @@ func TestUpLoginCheckUnexpected(t *testing.T) {
 		h := upHost(t)
 		h.fake.On(h.loginArgs(false, "auth", "status"), resp)
 		r := h.run("up")
-		if r.code != ExitFail || !strings.Contains(r.stderr, "fix: run warden login") || strings.Contains(r.stdout, "Compose file to apply") {
+		if r.code != ExitFail || !strings.Contains(r.stderr, "fix: run warden login") || strings.Contains(r.stdout, "First up: applying") {
 			t.Errorf("%s: exit %d\n%s", name, r.code, r.stderr)
 		}
 		if strings.Contains(r.stderr, "\x1b") {

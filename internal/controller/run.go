@@ -289,27 +289,31 @@ func Up(env Env) error {
 	}
 
 	file := ComposeFile(env.Dirs)
-	fmt.Fprintf(env.Stdout, "Compose file to apply (%s):\n\n", file)
-	env.Stdout.Write(b)
-	fmt.Fprintln(env.Stdout)
+	// Approval (changed after the first live runs): the whole file is never
+	// printed, and up asks only when the sandbox differs from the one last
+	// applied, showing just that diff. The first up, and an up with
+	// nothing changed, apply without a question.
 	prev := ""
 	if s.st.Controller != nil {
 		prev = s.st.Controller.AppliedCompose
 	}
+	changed := prev != "" && prev != string(b)
 	switch {
 	case prev == "":
-		fmt.Fprintln(env.Stdout, "First apply: no previous file.")
-	case prev == string(b):
-		fmt.Fprintln(env.Stdout, "No changes since the last apply.")
+		fmt.Fprintf(env.Stdout, "First up: applying %s.\n", file)
+	case !changed:
+		fmt.Fprintf(env.Stdout, "No changes since the last up (%s).\n", file)
 	default:
-		fmt.Fprintf(env.Stdout, "Changes since the last apply:\n\n%s\n", Diff([]byte(prev), b))
+		fmt.Fprintf(env.Stdout, "The sandbox changed since the last up (%s):\n\n%s\n", file, Diff([]byte(prev), b))
 	}
 	if cfg.Egress.AllowAll {
 		fmt.Fprintf(env.Stderr, "\n%s\n\n", OpenWarning)
 	}
-	fmt.Fprint(env.Stderr, "Apply? [y/N] ")
-	if !confirmed(env.Stdin) {
-		return fail("", "nothing applied")
+	if changed {
+		fmt.Fprint(env.Stderr, "Apply? [y/N] ")
+		if !confirmed(env.Stdin) {
+			return fail("", "nothing applied")
+		}
 	}
 
 	// From here on up makes things in Docker, so an interrupt is handled

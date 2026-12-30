@@ -42,7 +42,7 @@ func wardenPresent(t *testing.T) []string {
 
 // upNotSignedIn runs warden up, with y on stdin and no terminal, in a
 // sandbox whose agent home isn't signed in: up must exit 1 with the fix
-// warden login, before it shows or applies the compose file, and leave no
+// warden login, before it applies anything, and leave no
 // container or network of either project.
 func upNotSignedIn(t *testing.T, s sandbox) {
 	t.Helper()
@@ -61,7 +61,7 @@ func upNotSignedIn(t *testing.T, s sandbox) {
 	if code != 1 || !strings.Contains(errOut, "Claude Code isn't signed in to Claude") || !strings.Contains(errOut, "fix: run warden login") {
 		t.Fatalf("up didn't stop at the login check (exit %d)", code)
 	}
-	if strings.Contains(out, "Compose file to apply") || strings.Contains(errOut, "Apply?") || strings.Contains(out, "Verified") {
+	if strings.Contains(out, "First up: applying") || strings.Contains(errOut, "Apply?") || strings.Contains(out, "Verified") {
 		t.Error("up went past the login check")
 	}
 	// The login check's project is removed, and up's was never created.

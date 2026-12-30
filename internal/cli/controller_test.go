@@ -114,14 +114,15 @@ func TestUpFirstApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(r.stdout, string(applied)) {
-		t.Error("the file applied is not the file shown")
+	// The first up applies without a question and never prints the file.
+	if strings.Contains(r.stdout, string(applied)) || strings.Contains(r.stderr, "Apply?") {
+		t.Error("the file was shown, or the first up asked")
 	}
 	// The fixture host has MPTCP: every service turns it off.
 	if strings.Count(string(applied), `"net.mptcp.enabled": "0"`) != 2 {
 		t.Errorf("MPTCP not turned off in both services:\n%s", applied)
 	}
-	for _, want := range []string{"First apply: no previous file.", "Verified warden-proxy and warden-controller", "no new privileges.\n" + sessionNote} {
+	for _, want := range []string{"First up: applying " + h.composeFile() + ".\n", "Verified warden-proxy and warden-controller", "no new privileges.\n" + sessionNote} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, r.stdout)
 		}
@@ -129,9 +130,6 @@ func TestUpFirstApply(t *testing.T) {
 	// After the wait, the recorded controller must still run.
 	if !h.called("inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", controllerID) {
 		t.Error("up didn't check that Claude Code still runs")
-	}
-	if !strings.Contains(r.stderr, "Apply? [y/N] ") {
-		t.Errorf("stderr %q", r.stderr)
 	}
 	if fi, _ := os.Stat(h.composeFile()); fi.Mode().Perm() != 0o600 {
 		t.Errorf("compose file mode %v", fi.Mode())
@@ -149,21 +147,32 @@ func TestUpFirstApply(t *testing.T) {
 	}
 }
 
+// A changed sandbox is applied only on "y": anything else leaves the
+// applied file, state and the running containers as they were.
 func TestUpDeclined(t *testing.T) {
+	up := []string{"compose", "-p", "warden", "-f", "", "up", "-d"}
 	for _, answer := range []string{"", "n\n", "yes\n", "Y\n"} {
 		h := upHost(t)
+		if r := h.run("up"); r.code != ExitOK {
+			t.Fatal(r.stderr)
+		}
+		up[4] = h.composeFile()
+		before, _ := os.ReadFile(h.composeFile())
+		was := *h.loadState().Controller
+		ups := countCalls(h, up...)
+		h.addDomain("docs.example.com")
 		h.stdin = answer
 		r := h.run("up")
-		if r.code != ExitFail || !strings.Contains(r.stderr, "nothing applied") {
+		if r.code != ExitFail || !strings.Contains(r.stderr, "Apply? [y/N] ") || !strings.Contains(r.stderr, "nothing applied") {
 			t.Fatalf("answer %q: %d\n%s", answer, r.code, r.stderr)
 		}
-		if h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
+		if countCalls(h, up...) != ups {
 			t.Errorf("answer %q: compose up ran", answer)
 		}
-		if _, err := os.Stat(h.composeFile()); err == nil {
+		if after, _ := os.ReadFile(h.composeFile()); string(after) != string(before) {
 			t.Errorf("answer %q: compose file written", answer)
 		}
-		if h.loadState().Controller != nil {
+		if c := h.loadState().Controller; c == nil || c.AppliedCompose != was.AppliedCompose || !c.AppliedAt.Equal(was.AppliedAt) {
 			t.Errorf("answer %q: state changed", answer)
 		}
 	}
@@ -174,19 +183,36 @@ func TestUpDiffAndSameContainer(t *testing.T) {
 	if r := h.run("up"); r.code != ExitOK {
 		t.Fatal(r.stderr)
 	}
-	// Unchanged: no diff.
+	// Unchanged: no diff and no question (nothing on stdin to answer one).
+	h.stdin = ""
 	r := h.run("up")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "No changes since the last apply.") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "No changes since the last up ("+h.composeFile()+").\n") || strings.Contains(r.stderr, "Apply?") {
 		t.Fatalf("second up: %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
-	// A config change shows exactly what changes.
-	cfgFile := filepath.Join(h.configDir(), "config.json")
-	cfg, _ := os.ReadFile(cfgFile)
-	os.WriteFile(cfgFile, []byte(strings.Replace(string(cfg), `"platform.claude.com"]`, `"platform.claude.com", "docs.example.com"]`, 1)), 0o600)
+	// A config change shows exactly what changes, and asks.
+	h.addDomain("docs.example.com")
+	h.stdin = "y\n"
 	r = h.run("up")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "Changes since the last apply:\n\n--- applied\n+++ new\n") ||
-		!strings.Contains(r.stdout, "+        \"docs.example.com\",\n") {
-		t.Fatalf("third up: %d\n%s", r.code, r.stdout)
+	if r.code != ExitOK || !strings.Contains(r.stdout, "The sandbox changed since the last up ("+h.composeFile()+"):\n\n--- applied\n+++ new\n") ||
+		!strings.Contains(r.stdout, "+        \"docs.example.com\",\n") || !strings.Contains(r.stderr, "Apply? [y/N] ") {
+		t.Fatalf("third up: %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// addDomain adds host to the config's egress.allow, as a hand edit would.
+func (h *host) addDomain(host string) {
+	h.t.Helper()
+	file := filepath.Join(h.configDir(), "config.json")
+	cfg, err := os.ReadFile(file)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	s := strings.Replace(string(cfg), `"platform.claude.com"]`, `"platform.claude.com", "`+host+`"]`, 1)
+	if s == string(cfg) {
+		h.t.Fatal("no egress list in the test config")
+	}
+	if err := os.WriteFile(file, []byte(s), 0o600); err != nil {
+		h.t.Fatal(err)
 	}
 }
 

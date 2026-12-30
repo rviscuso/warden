@@ -322,8 +322,8 @@ show it, so the approval covers it. Only the allowlist check is lifted. The prox
 
 Mount validation, hardening, the UID and post-start verification don't change.
 
-The warning, printed by `warden egress open` before `Write it?` and by every `up` before
-`Apply? [y/N]` while `allow_all` is set:
+The warning, printed by `warden egress open` before `Write it?` and by every `up`, right before
+`Apply? [y/N]` (or, with nothing to ask, before the containers start) while `allow_all` is set:
 `EGRESS OPEN: the agent can reach any public HTTPS host. Anything it can read (the workspace, its
 Claude login) could be sent anywhere. Run warden egress reset to go back to the allowlist.`
 
@@ -352,8 +352,8 @@ Claude login) could be sent anywhere. Run warden egress reset to go back to the 
 - `warden egress`: each command; invalid or unknown entries writing nothing; the Anthropic hosts
   refused by `remove`; `open` kept by `allow` and `remove` and cleared by `reset`; the warning; the
   config diff and atomic write; `n` and no terminal changing nothing.
-- `up` with `allow_all`: `--allow-all` in the proxy's command and the diff, the warning before
-  `Apply?`. `status` and `check` show it.
+- `up` with `allow_all`: `--allow-all` in the proxy's command and the diff, the warning on every
+  `up`, right before `Apply?` when it asks. `status` and `check` show it.
 - Live tests (opt-in, like the reference build): build with each runtime and run `python3 -V`,
   `uv --version`, `node -v`, `go version`, `cargo -V`, `rustfmt -V` as the user's UID
   with Warden's hardening; `uv python find` and a failing `uv python install`, and a failing
