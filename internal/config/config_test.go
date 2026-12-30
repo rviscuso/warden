@@ -240,13 +240,15 @@ func TestWorkspaceMustBeAbsolute(t *testing.T) {
 }
 
 func TestRemoteControlName(t *testing.T) {
-	for _, n := range []string{"a", "7", "Warden-1.x_y", "a-", "a.", strings.Repeat("z", 64)} {
+	for _, n := range []string{"a", "7", "w-discogs-chat", "warden-1-x", "a1", strings.Repeat("z", 63)} {
 		if _, err := Parse(mutate(t, func(m map[string]any) { sub(m, "controller")["remote_control_name"] = n })); err != nil {
 			t.Errorf("%q: %v", n, err)
 		}
 	}
-	for _, n := range []string{"", "a b", "a/b", "x;y", "$(id)", strings.Repeat("z", 65), "é",
-		// It follows "claude remote-control --name": never a flag.
+	for _, n := range []string{"", "a b", "a/b", "x;y", "$(id)", strings.Repeat("z", 64), "é",
+		// It is the controller's hostname: one lowercase RFC 1123 label.
+		"Warden", "w.discogs", "w_x", "a-", "-a",
+		// It follows "claude remote-control --remote-control-session-name-prefix": never a flag.
 		"-", "-h", "--help", "--dangerously-skip-permissions", ".hidden", "_x"} {
 		expectError(t, mutate(t, func(m map[string]any) { sub(m, "controller")["remote_control_name"] = n }), "controller.remote_control_name: must match")
 	}

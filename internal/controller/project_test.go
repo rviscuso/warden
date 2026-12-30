@@ -81,8 +81,8 @@ func TestProject(t *testing.T) {
 	if !f.Networks["sandbox"].Internal || f.Networks["sandbox"].Name != SandboxNet || f.Networks["egress"].Internal {
 		t.Errorf("networks %+v", f.Networks)
 	}
-	if strings.Join(c.Entrypoint, " ") != "claude" || strings.Join(c.Command, " ") != "remote-control --name warden --spawn=worktree --capacity 2" {
-		t.Errorf("controller command %v %v", c.Entrypoint, c.Command)
+	if strings.Join(c.Entrypoint, " ") != "claude" || strings.Join(c.Command, " ") != "remote-control --remote-control-session-name-prefix warden --spawn=worktree --capacity 2" || c.Hostname != "warden" || px.Hostname != "" {
+		t.Errorf("controller command %v %v, hostname %q, proxy hostname %q", c.Entrypoint, c.Command, c.Hostname, px.Hostname)
 	}
 	// No terminal: an unanswered question ends the server (fail closed).
 	if c.TTY || c.StdinOpen || strings.Join(c.DependsOn, ",") != "proxy" {

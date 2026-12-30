@@ -26,6 +26,7 @@
       "restart": "no",
       "pull_policy": "never",
       "container_name": "warden-login",
+      "hostname": "warden",
       "image": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
       "entrypoint": [
         "claude"

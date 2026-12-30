@@ -236,7 +236,10 @@ func (c *Config) Validate() error {
 // remoteControlName: it becomes the argument after "claude remote-control --name",
 // so it must not start with "-", where it would be read as a flag
 // ("--dangerously-skip-permissions" matched the old pattern), or with ".".
-var remoteControlName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+// remoteControlName is also the controller's hostname, so it follows the
+// hostname label rules (RFC 1123): lowercase letters, digits and '-', at
+// most 63 characters, starting and ending with a letter or digit.
+var remoteControlName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // Image references: a Docker repository name (optional registry host and
 // port, lowercase path components) followed by @sha256:<64 hex>, or a bare

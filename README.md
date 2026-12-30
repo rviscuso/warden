@@ -75,11 +75,13 @@ image, edit `controller.image` afterwards. The config goes to
 ### First run: sign in to Claude
 
 Claude Code runs in the controller as a Remote Control server: it has no chat of its own. You
-start and open its sessions in the Claude app or at claude.ai/code, where the server is listed
-under the Remote Control name. The first session works in the workspace itself; each further
-session gets its own git worktree and branch under `/workspace/.claude/worktrees/`, up to
-`controller.max_sessions` sessions (default 2, at most 8). That is why the workspace must be a
-git repository root.
+start and open its sessions in the Claude app or at claude.ai/code. The app lists them under a
+folder named after the repository's GitHub remote, or `workspace` while it has none, with the
+Remote Control name added (`workspace · w-my-repo`) when two folders would look the same.
+Claude Code names each session from its first message. The first session works in the workspace
+itself; each further session gets its own git worktree and branch under
+`/workspace/.claude/worktrees/`, up to `controller.max_sessions` sessions (default 2, at most 8).
+That is why the workspace must be a git repository root.
 
 Remote Control needs Claude Code signed in to your Claude account (a claude.ai subscription; an
 API key doesn't work). Sign in once, before the first `up`:

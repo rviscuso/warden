@@ -317,9 +317,16 @@ Validation (each rule has a failing test):
   - at most 253 characters overall and 63 per label;
   - duplicate entries are an error;
 - `egress.allow_all` (phase 1b) is optional, a boolean, default `false`; `warden egress open` sets it and `warden egress reset` clears it (`docs/phase-1b.md`);
-- `remote_control_name` must match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`: it is the argument after
-  `claude remote-control --name`, so it never starts with `-` (a flag) or `.`. It names the server in
-  the Claude app, not its sessions;
+- `remote_control_name` must match `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$` (changed after the first
+  live runs, was `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`): it is the controller's hostname, so it is one
+  RFC 1123 label, and the argument after `--remote-control-session-name-prefix`, so it never
+  starts with `-` (a flag). What the live runs showed the Claude app doing with it:
+  - the app's folder label is the git remote's repository name if the workspace has one, otherwise
+    the server's folder name (`workspace`, Warden's mount target); when two labels would be the
+    same, it adds the hostname: `workspace · w-discogs-chat` (before, a random container ID);
+  - a session not yet titled is `<name>-<two words>` (the prefix; Claude Code's default is the
+    hostname). Claude Code titles each session from its first message. Warden doesn't pass `--name`:
+    it would give the first session a fixed name instead;
 - `max_sessions` is optional, 1 to 8, default 2: how many Claude Code sessions run at once, the one
   the server starts in `/workspace` included (seen on a real server: "2 of 2"). They share the
   container's `resources` and the user's Claude plan limits;
@@ -775,11 +782,13 @@ Precisely (decided in the M6 review):
 
 - **One proxy definition.** `controller.ProxyService` builds the proxy service; `up` and the canary
   both use it, so the canary's proxy is the one `up` runs by construction (only the names differ).
-- **The controller service:** `entrypoint: ["claude"]`, `command: ["remote-control", "--name",
-  <name>, "--spawn=worktree", "--capacity", <max_sessions>]` (`entrypoint` is required in every
-  service since M4; `claude` is on the image's `PATH`). The workspace bind is the path
-  `mounts.ValidateWorkspace` resolved, never the configured string. It sets neither `tty` nor
-  `stdin_open`; `compose.Validate` allows them (only with the value `true`) on the `login` service
+- **The controller service:** `entrypoint: ["claude"]`, `command: ["remote-control",
+  "--remote-control-session-name-prefix", <name>, "--spawn=worktree", "--capacity", <max_sessions>]`,
+  `hostname: <name>` (`entrypoint` is required in every service since M4; `claude` is on the
+  image's `PATH`). The sign-in container of `warden login` gets the same hostname;
+  `compose.Validate` accepts `hostname` on any service only as one lowercase RFC 1123 label. The
+  workspace bind is the path `mounts.ValidateWorkspace` resolved, never the configured string. It
+  sets neither `tty` nor `stdin_open`; `compose.Validate` allows them (only with the value `true`) on the `login` service
   alone.
 - **The proxy binary** is `init`'s verified copy, found with `wardenbin.Find`: `up` never installs
   it and fails with "run warden init" if it's missing.
