@@ -45,7 +45,11 @@ Remote Control server and Docker names.
 
   The canary keeps its own names and its one global lock: one canary at a time for all instances.
 - **Remote Control name** (`controller.remote_control_name`): the guided `init`'s default becomes
-  the instance name, so the app lists each server by its instance. It isn't required to be unique.
+  `w-<instance name>` (decided in review, 2026-12-30), so the app lists each server by its
+  instance: instance `discogs-chat` offers `[w-discogs-chat]`. Phase 1 offers `w-<workspace folder
+  name>` (#35); an instance is named after its folder by default, so the two usually agree. An
+  instance name always makes a valid Remote Control name (at most 26 characters, starting with a
+  letter). It isn't required to be unique.
 
 ## Files
 
