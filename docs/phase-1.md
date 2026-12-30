@@ -769,7 +769,10 @@ Precisely (decided in the M5 review):
    - Controller environment is fixed, not configurable:
      `HTTPS_PROXY` and `https_proxy` (both set, since some tools read only one) `=http://warden-proxy:3128`, `CLAUDE_CONFIG_DIR=/home/agent/.claude`,
      `DISABLE_AUTOUPDATER=1`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `DISABLE_TELEMETRY=1`,
-     `DISABLE_ERROR_REPORTING=1`.
+     `DISABLE_ERROR_REPORTING=1`, `NODE_USE_ENV_PROXY=1` (added after the first live runs: Node.js
+     24 and later ignore the proxy variables for the built-in `fetch` and `https` without it, and
+     the sandbox has no DNS of its own, so those calls failed; with it they go through the proxy
+     and its allowlist like every other tool. It does nothing for a Node.js that doesn't know it).
 4. If the generated file differs from the last applied one, show the diff and ask `Apply? [y/N]`;
    anything but `y` stops. The first `up`, and an `up` with nothing changed, don't ask (see
    "Approval").
