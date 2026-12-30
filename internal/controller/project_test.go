@@ -117,6 +117,7 @@ func TestEnvironmentFixed(t *testing.T) {
 		"HTTPS_PROXY": "http://warden-proxy:3128", "https_proxy": "http://warden-proxy:3128",
 		"CLAUDE_CONFIG_DIR": "/home/agent/.claude", "DISABLE_AUTOUPDATER": "1",
 		"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
+		"NODE_USE_ENV_PROXY": "1",
 	}
 	if !reflect.DeepEqual(Environment(ProxyName), want) {
 		t.Fatalf("Environment(ProxyName) = %v", Environment(ProxyName))

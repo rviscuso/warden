@@ -95,6 +95,9 @@ func ProxyService(p ProxyParams) (compose.Service, error) {
 // with proxyName the container name of its project's proxy (ProxyName, or
 // LoginProxyName for warden login). HTTPS_PROXY and https_proxy are both
 // set because some tools read only one.
+// NODE_USE_ENV_PROXY=1 makes Node.js (24 and later) use them for its
+// built-in fetch and https, which otherwise ignore them and fail: the
+// sandbox has no DNS of its own.
 func Environment(proxyName string) map[string]string {
 	proxy := "http://" + proxyName + ":" + ProxyPort
 	return map[string]string{
@@ -105,6 +108,7 @@ func Environment(proxyName string) map[string]string {
 		"ENABLE_CLAUDEAI_MCP_SERVERS": "false",
 		"DISABLE_TELEMETRY":           "1",
 		"DISABLE_ERROR_REPORTING":     "1",
+		"NODE_USE_ENV_PROXY":          "1",
 	}
 }
 
