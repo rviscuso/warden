@@ -146,10 +146,10 @@ func (s sandbox) loadConfig(t *testing.T) *config.Config {
 
 // TestGuidedInit drives warden init through a pseudo-terminal: a workspace
 // that doesn't exist yet (created and git-inited), one added domain,
-// egress closed, defaults elsewhere, no runtimes, y at the review. With
-// WARDEN_E2E_BUILD=1 it builds the reference image; otherwise the given
-// CONTROLLER_IMAGE is first recorded as the reference build (see
-// recordAsBuild) and init must reuse it. The checks and the canary must
+// egress closed, defaults elsewhere, no runtimes; the config is written
+// without a question. With WARDEN_E2E_BUILD=1 it builds the reference
+// image; otherwise the given CONTROLLER_IMAGE is first recorded as the
+// reference build (see recordAsBuild) and init must reuse it. The checks and the canary must
 // pass. Nothing is pulled.
 func TestGuidedInit(t *testing.T) {
 	build := os.Getenv("WARDEN_E2E_BUILD") == "1"
@@ -171,10 +171,9 @@ func TestGuidedInit(t *testing.T) {
 	answers = append(answers, noRuntimes()...)
 	if build {
 		before = imageIDs(t)
-		answers = append(answers, "y", "y") // build, review
+		answers = append(answers, "y") // build
 	} else {
-		recordAsBuild(t, s, imageID(t, image))
-		answers = append(answers, "y") // review: the record is reused
+		recordAsBuild(t, s, imageID(t, image)) // the record is reused
 	}
 	out, code := s.wardenTTY(t, 30*time.Minute, answers, "init")
 	t.Logf("terminal:\n%s", out)
@@ -229,37 +228,15 @@ func TestGuidedInit(t *testing.T) {
 	if err := os.Remove(s.configFile()); err != nil {
 		t.Fatal(err)
 	}
-	// The workspace, no domains, egress closed, defaults, no runtimes, y.
+	// The workspace, no domains, egress closed, defaults, no runtimes.
 	second := append([]string{ws, "", "", "", "", "", ""}, noRuntimes()...)
-	out, code = s.wardenTTY(t, 5*time.Minute, append(second, "y"), "init")
+	out, code = s.wardenTTY(t, 5*time.Minute, second, "init")
 	t.Logf("second run:\n%s", out)
 	if code != 0 || !strings.Contains(out, "✓ controller image "+built+" (reference build of ") || strings.Contains(out, "building") {
 		t.Fatalf("second guided init: exit %d", code)
 	}
 	if s.loadConfig(t).Controller.Image != built {
 		t.Fatal("second run didn't reuse the build")
-	}
-}
-
-// TestGuidedInitReviewNo: N at the review writes nothing.
-func TestGuidedInitReviewNo(t *testing.T) {
-	image := os.Getenv("WARDEN_E2E_CONTROLLER_IMAGE")
-	if image == "" {
-		t.Skip("SKIP: no CONTROLLER_IMAGE given to scripts/e2e.sh")
-	}
-	if socket != "/var/run/docker.sock" {
-		t.Skipf("SKIP: the guided init uses the default socket; this host uses %s", socket)
-	}
-	requireLocal(t, images.RuntimeImage)
-	s := newSandbox(t)
-	recordAsBuild(t, s, imageID(t, image))
-	answers := append([]string{s.ws, "", "", "", "", "", ""}, noRuntimes()...)
-	out, code := s.wardenTTY(t, 2*time.Minute, append(answers, "n"), "init")
-	if code != 1 || !strings.Contains(out, "nothing written") {
-		t.Fatalf("exit %d\n%s", code, out)
-	}
-	if _, err := os.Stat(s.configFile()); !os.IsNotExist(err) {
-		t.Fatal("config written after N")
 	}
 }
 

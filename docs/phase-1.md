@@ -180,10 +180,12 @@ Order:
      Warden never reads the tag: reuse, the config and every check go by the recorded ID, since
      anyone with Docker access can move a tag. A failed `docker tag` is one warning line and
      changes nothing else. Older tags are left in place.
-7. **Review**: the full config is printed on stdout, then `Write it to <path> (mode 0600)? [y/N]`.
-   Anything but `y` writes nothing and exits 1. On `y` it is written with exclusive create (if a
-   config appeared meanwhile, `init` fails) in exactly the shown bytes. The docker socket is the
-   default and isn't asked. A created workspace, a pulled image or a built image stays either way.
+7. **Write** (changed after the first live runs: no review and no question; every value is an
+   answer just given): the config is parsed as `warden check` would load it, then written with
+   exclusive create (if a config appeared meanwhile, `init` fails), and one line says
+   `✓ config written to <path> (mode 0600)`. Ctrl-C or EOF at any earlier prompt writes nothing.
+   The docker socket is the default and isn't asked. A created workspace, a pulled image or a
+   built image stays if `init` stops before the write.
 8. **Checks**: every check and the canary, then the daemon pin, as in a normal `init`.
 
 **Summary output** (guided, and any `init` on a terminal): one line per group, in the order
@@ -193,7 +195,7 @@ printed in full with its fix. On success: `All checks passed. Pinned daemon <id>
 `Next: warden up`.
 
 **Decided in the M7 review** (confirmed as implemented):
-- Declining the pull, or a failed pull, doesn't stop `init`: the config is still offered, and
+- Declining the pull, or a failed pull, doesn't stop `init`: the config is still written, and
   `canary.image` then fails with the `docker pull` fix.
 - The config stores the resolved workspace path, the one that was validated.
 - A typed `name@sha256:` reference was written to the config as its image ID (moot since the

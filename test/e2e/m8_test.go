@@ -126,7 +126,7 @@ func TestRuntimesBuild(t *testing.T) {
 
 	// The workspace, no domains, egress closed, defaults, then y for each
 	// chosen runtime, n for each registry (nothing here needs one), y to
-	// build, y at the review. The sandbox has no record, so init builds.
+	// build. The sandbox has no record, so init builds.
 	answers := []string{s.ws, "", "", "", "", "", ""}
 	var chosen []string
 	for _, r := range images.Catalog {
@@ -148,7 +148,7 @@ func TestRuntimesBuild(t *testing.T) {
 			answers = append(answers, "n")
 		}
 	}
-	answers = append(answers, "y", "y")
+	answers = append(answers, "y")
 
 	out, code := s.wardenTTY(t, 45*time.Minute, answers, "init")
 	t.Logf("terminal:\n%s", out)

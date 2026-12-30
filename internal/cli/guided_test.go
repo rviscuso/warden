@@ -126,7 +126,6 @@ func TestGuidedInit(t *testing.T) {
 		"", // pids
 		"bad name!", "--help", "",
 		"", "", "", "", // runtimes: as recorded (none)
-		"y",
 	)
 	r := h.run("init")
 	t.Logf("stderr:\n%s\nstdout:\n%s", r.stderr, r.stdout)
@@ -146,7 +145,7 @@ func TestGuidedInit(t *testing.T) {
 		"✓ runtime image " + images.RuntimeImage,
 		"✓ controller image " + ctrlID + " (reference build of " + h.now.Add(-24*time.Hour).UTC().Format(time.DateOnly) + ", runtimes: none)\n",
 		"Add Python (",
-		"Write it to " + filepath.Join(h.configDir(), "config.json") + " (mode 0600)? [y/N] ",
+		"✓ config written to " + filepath.Join(h.configDir(), "config.json") + " (mode 0600)\n",
 		"Memory in MB (256-65536) [1536]: ",
 		"Remote Control name [w-ws]: ",
 		"Add domains (Enter to finish): ",
@@ -164,10 +163,9 @@ func TestGuidedInit(t *testing.T) {
 		strings.Join(c.Egress.Allow, ",") != "api.anthropic.com,platform.claude.com,github.com,.githubusercontent.com" {
 		t.Errorf("config %+v", c)
 	}
-	// The shown config is exactly the written file.
-	data, _ := os.ReadFile(filepath.Join(h.configDir(), "config.json"))
-	if !strings.HasPrefix(r.stdout, string(data)) {
-		t.Errorf("stdout doesn't start with the written config")
+	// The config is written, not shown, and nothing asks to write it.
+	if strings.Contains(r.stdout+r.stderr, `"workspace":`) || strings.Contains(r.stderr, "Write it") {
+		t.Error("config shown, or its write asked")
 	}
 	if !strings.Contains(r.stdout, "All checks passed. Pinned daemon "+zeroID) || !strings.Contains(r.stdout, "Next: warden up") {
 		t.Error("no summary")
@@ -183,7 +181,7 @@ func TestGuidedInit(t *testing.T) {
 func TestGuidedDefaultWorkspaceIsCwd(t *testing.T) {
 	h := newHost(t)
 	h.cwd = h.ws
-	h.guided("", "", "", "", "", "", "", "", "", "", "", "y")
+	h.guided("", "", "", "", "", "", "", "", "", "", "")
 	r := h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, "["+h.ws+"]") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -217,7 +215,7 @@ func TestGuidedRefusesTheBinaryFolder(t *testing.T) {
 	}
 	h.envHook = func(e *env) { e.executable = func() (string, error) { return exe, nil } }
 	h.cwd = dist
-	h.guided("", dist, h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+	h.guided("", dist, h.ws, "", "", "", "", "", "", "", "", "", "")
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -238,7 +236,7 @@ func TestGuidedRefusesTheBinaryFolder(t *testing.T) {
 func TestGuidedCreatesWorkspace(t *testing.T) {
 	h := newHost(t)
 	nw := filepath.Join(h.root, "new-repo")
-	h.guided(nw, "n", nw, "y", "", "", "", "", "", "", "", "", "", "", "y")
+	h.guided(nw, "n", nw, "y", "", "", "", "", "", "", "", "", "", "")
 	r := h.run("init")
 	t.Log(r.stderr)
 	if r.code != 0 {
@@ -263,7 +261,7 @@ func TestGuidedCreatesWorkspace(t *testing.T) {
 func TestGuidedNewWorkspaceRefused(t *testing.T) {
 	h := newHost(t)
 	os.MkdirAll(filepath.Join(h.home, ".ssh"), 0o700)
-	h.guided(filepath.Join(h.home, ".ssh", "repo"), filepath.Join(h.root, "nope", "repo"), h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+	h.guided(filepath.Join(h.home, ".ssh", "repo"), filepath.Join(h.root, "nope", "repo"), h.ws, "", "", "", "", "", "", "", "", "", "")
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -283,7 +281,7 @@ func TestGuidedNoGit(t *testing.T) {
 	h := newHost(t)
 	os.Remove(filepath.Join(h.root, "bin/git"))
 	nw := filepath.Join(h.root, "new-repo")
-	h.guided(nw, h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+	h.guided(nw, h.ws, "", "", "", "", "", "", "", "", "", "")
 	r := h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, "install git, or create the folder yourself") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -295,7 +293,7 @@ func TestGuidedNoGit(t *testing.T) {
 
 // EOF at any prompt stops init with nothing written.
 func TestGuidedEOFAnywhere(t *testing.T) {
-	answers := []string{"<workspace>", "", "", "", "", "", "", "", "", "", "", "y"}
+	answers := []string{"<workspace>", "", "", "", "", "", "", "", "", "", ""}
 	for n := range len(answers) {
 		h := newHost(t)
 		a := append([]string(nil), answers...)
@@ -313,19 +311,6 @@ func TestGuidedEOFAnywhere(t *testing.T) {
 		if _, err := os.Stat(h.stateFile()); !os.IsNotExist(err) {
 			t.Fatalf("EOF after %d answers: state written", n)
 		}
-	}
-}
-
-func TestGuidedReviewNo(t *testing.T) {
-	h := newHost(t)
-	h.guided(h.ws, "", "", "", "", "", "", "", "", "", "", "")
-	r := h.run("init")
-	if r.code != 1 || !strings.Contains(r.stderr, "nothing written") {
-		t.Fatalf("exit %d\n%s", r.code, r.stderr)
-	}
-	h.noConfig()
-	if !strings.Contains(r.stdout, `"workspace": "`+h.ws+`"`) {
-		t.Error("config not shown")
 	}
 }
 
@@ -362,7 +347,7 @@ func TestGuidedNotWithConfig(t *testing.T) {
 
 func TestGuidedPullsRuntimeImage(t *testing.T) {
 	h := newHost(t)
-	h.guided(h.ws, "", "", "", "", "", "", "y", "", "", "", "", "y")
+	h.guided(h.ws, "", "", "", "", "", "", "y", "", "", "", "")
 	h.fake.On(checkstest.ArgsImage(images.RuntimeImage), dockertest.Response{ExitCode: 1, Stderr: "Error: No such image: " + images.RuntimeImage})
 	h.fake.On([]string{"pull", images.RuntimeImage}, dockertest.Response{Do: func([]byte) {
 		h.fake.On(checkstest.ArgsImage(images.RuntimeImage), dockertest.Response{Stdout: "sha256:" + strings.Repeat("a", 64) + "\n"})
@@ -382,7 +367,7 @@ func TestGuidedPullsRuntimeImage(t *testing.T) {
 // Declining the pull isn't fatal; the checks then fail canary.image.
 func TestGuidedDeclinesPull(t *testing.T) {
 	h := newHost(t)
-	h.guided(h.ws, "", "", "", "", "", "", "n", "", "", "", "", "y")
+	h.guided(h.ws, "", "", "", "", "", "", "n", "", "", "", "")
 	h.fake.On(checkstest.ArgsImage(images.RuntimeImage), dockertest.Response{ExitCode: 1, Stderr: "Error: No such image: " + images.RuntimeImage})
 	r := h.run("init")
 	if r.code != 1 || !strings.Contains(r.stdout, "✗ canary.image") || !strings.Contains(r.stdout, "fix: docker pull "+images.RuntimeImage) {
@@ -441,7 +426,7 @@ func (h *host) scriptBuild(id string) []string {
 func TestGuidedOpenEgress(t *testing.T) {
 	for ans, want := range map[string]bool{"y": true, "": false, "yes": false, "n": false} {
 		h := newHost(t)
-		h.guided(h.ws, "github.com", "", ans, "", "", "", "", "", "", "", "", "y")
+		h.guided(h.ws, "github.com", "", ans, "", "", "", "", "", "", "", "")
 		r := h.run("init")
 		if r.code != 0 {
 			t.Fatalf("%q: exit %d\n%s", ans, r.code, r.stderr)
@@ -518,7 +503,7 @@ func TestGuidedGitFails(t *testing.T) {
 // A config that appears while the questions are asked is never replaced.
 func TestGuidedNeverOverwrites(t *testing.T) {
 	h := newHost(t)
-	h.guided(h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+	h.guided(h.ws, "", "", "", "", "", "", "", "", "", "")
 	file := filepath.Join(h.configDir(), "config.json")
 	h.fake.On(inspectJSONArgs(ctrlID), dockertest.Response{Stdout: goodImage(ctrlID), Do: func([]byte) {
 		os.WriteFile(file, []byte("theirs"), 0o600)
@@ -537,7 +522,7 @@ func TestGuidedNeverOverwrites(t *testing.T) {
 func TestGuidedNeedsTheBinaryPath(t *testing.T) {
 	h := newHost(t)
 	h.envHook = func(e *env) { e.executable = func() (string, error) { return "", errors.New("no /proc") } }
-	h.guided(h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+	h.guided(h.ws, "", "", "", "", "", "", "", "", "", "")
 	r := h.run("init")
 	if r.code == 0 || !strings.Contains(r.stderr, "warden init: cannot find the running warden binary: no /proc") || strings.Contains(r.stderr, "Workspace") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -585,7 +570,7 @@ func TestGuidedBuildsAndReuses(t *testing.T) {
 	h := newHost(t)
 	built := "sha256:" + strings.Repeat("b1", 32)
 	args := h.scriptBuild(built)
-	h.answers(slices.Concat(h.pre(), keep, []string{"y", "y"})...)
+	h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
 	r := h.run("init")
 	t.Log(r.stderr)
 	if r.code != 0 {
@@ -624,7 +609,7 @@ func TestGuidedBuildsAndReuses(t *testing.T) {
 	// A second guided init reuses the build.
 	os.Remove(filepath.Join(h.configDir(), "config.json"))
 	h.fake.Calls = nil
-	h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
+	h.answers(slices.Concat(h.pre(), keep)...)
 	r = h.run("init")
 	want := "✓ controller image " + built + " (reference build of " + h.now.UTC().Format(time.DateOnly) + ", runtimes: none)\n"
 	if r.code != 0 || !strings.Contains(r.stderr, want) {
@@ -646,7 +631,7 @@ func TestGuidedUnusableRecordBuilds(t *testing.T) {
 	h.fake.On(inspectJSONArgs(ctrlID), dockertest.Response{ExitCode: 1, Stderr: "Error: No such image: " + ctrlID})
 	built := "sha256:" + strings.Repeat("b4", 32)
 	h.scriptBuild(built)
-	h.answers(slices.Concat(h.pre(), keep, []string{"y", "y"})...)
+	h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
 	r := h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, "(the last reference build can't be reused: ") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -700,7 +685,7 @@ func TestGuidedBuildStreamsAndFails(t *testing.T) {
 	h := newHost(t)
 	args := h.scriptBuild("unused")
 	h.fake.On(args, dockertest.Response{ExitCode: 1, Stdout: "#5 [base 2/2] RUN apt-get update\n", Stderr: "\x1b]0;pwned\x07E: Unable to fetch\n"})
-	h.answers(slices.Concat(h.pre(), keep, []string{"y", "y"})...)
+	h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
 	r := h.run("init")
 	if r.code != 1 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -727,7 +712,7 @@ func TestGuidedBuildsWithPython(t *testing.T) {
 	}
 	h.wantDockerfile = df
 	h.scriptBuild(built)
-	h.answers(slices.Concat(h.pre(), []string{"y", "n", "n", "n", "y", "y", "y"})...)
+	h.answers(slices.Concat(h.pre(), []string{"y", "n", "n", "n", "y", "y"})...)
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -756,7 +741,7 @@ func TestGuidedBuildsWithPython(t *testing.T) {
 	// Enter keeps Python; its registry is asked again, and n leaves it out.
 	os.Remove(filepath.Join(h.configDir(), "config.json"))
 	h.fake.Calls = nil
-	h.answers(slices.Concat(h.pre(), keep, []string{"n", "y"})...)
+	h.answers(slices.Concat(h.pre(), keep, []string{"n"})...)
 	r = h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, "Add Python ("+py.Versions+")? [Y/n] ") || !strings.Contains(r.stderr, "Add Go (") ||
 		!strings.Contains(r.stderr, "Allow the Python package index") || !strings.Contains(r.stderr, "runtimes: Python)") {
@@ -774,7 +759,7 @@ func TestGuidedBuildsWithPython(t *testing.T) {
 	plain := "sha256:" + strings.Repeat("b6", 32)
 	h.wantDockerfile = nil
 	h.scriptBuild(plain)
-	h.answers(slices.Concat(h.pre(), []string{"n", "", "", ""}, []string{"y", "y"})...)
+	h.answers(slices.Concat(h.pre(), []string{"n", "", "", ""}, []string{"y"})...)
 	r = h.run("init")
 	if r.code != 0 || h.readConfig().Controller.Image != plain {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -790,7 +775,7 @@ func TestGuidedRegistriesOnlyOnYes(t *testing.T) {
 	df, _ := images.Dockerfile([]string{"python"})
 	h.wantDockerfile = df
 	h.scriptBuild("sha256:" + strings.Repeat("b3", 32))
-	h.answers(slices.Concat(h.pre(), []string{"y", "n", "n", "n", "n", "y", "y"})...)
+	h.answers(slices.Concat(h.pre(), []string{"y", "n", "n", "n", "n", "y"})...)
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -825,7 +810,7 @@ func TestGuidedTagsTheBuild(t *testing.T) {
 
 	h := newHost(t)
 	h.scriptBuild(built)
-	h.answers(slices.Concat(h.pre(), keep, []string{"y", "y"})...)
+	h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
 	r := h.run("init")
 	if r.code != 0 || !h.fake.Called(tag) || !strings.Contains(r.stderr, "✓ tagged "+tag[2]) {
 		t.Fatalf("exit %d, tagged %v\n%s", r.code, h.fake.Called(tag), r.stderr)
@@ -836,7 +821,7 @@ func TestGuidedTagsTheBuild(t *testing.T) {
 	// Reuse doesn't tag again.
 	os.Remove(filepath.Join(h.configDir(), "config.json"))
 	h.fake.Calls = nil
-	h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
+	h.answers(slices.Concat(h.pre(), keep)...)
 	if r := h.run("init"); r.code != 0 || h.fake.Called(tag) {
 		t.Fatalf("exit %d, or tagged on reuse\n%s", r.code, r.stderr)
 	}
@@ -844,7 +829,7 @@ func TestGuidedTagsTheBuild(t *testing.T) {
 	h = newHost(t)
 	h.scriptBuild(built)
 	h.fake.On(tag, dockertest.Response{ExitCode: 1, Stderr: "Error: refusing\n"})
-	h.answers(slices.Concat(h.pre(), keep, []string{"y", "y"})...)
+	h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
 	r = h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, "  ! could not tag it "+tag[2]+" (exit 1: Error: refusing); nothing else changes\n") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -864,7 +849,7 @@ func TestGuidedGitInitsExistingFolder(t *testing.T) {
 	old := filepath.Join(h.root, "old-repo")
 	os.Mkdir(old, 0o700)
 	os.WriteFile(filepath.Join(old, "notes.md"), []byte("x\n"), 0o600)
-	h.guided(old, "", "", "", "", "", "", "", "", "", "", "", "y")
+	h.guided(old, "", "", "", "", "", "", "", "", "", "", "")
 	r := h.run("init")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -884,7 +869,7 @@ func TestGuidedGitInitDeclined(t *testing.T) {
 	h := newHost(t)
 	old := filepath.Join(h.root, "old-repo")
 	os.Mkdir(old, 0o700)
-	h.guided(old, "n", h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+	h.guided(old, "n", h.ws, "", "", "", "", "", "", "", "", "", "")
 	r := h.run("init")
 	if r.code != 0 || len(h.gits) != 0 || h.readConfig().Controller.Workspace != h.ws {
 		t.Fatalf("exit %d, git %v\n%s", r.code, h.gits, r.stderr)
@@ -901,7 +886,7 @@ func TestGuidedRefusesOddGit(t *testing.T) {
 		old := filepath.Join(h.root, "old-repo")
 		os.Mkdir(old, 0o700)
 		mk(filepath.Join(old, ".git"))
-		h.guided(old, h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+		h.guided(old, h.ws, "", "", "", "", "", "", "", "", "", "")
 		r := h.run("init")
 		if r.code != 0 || len(h.gits) != 0 || !strings.Contains(r.stderr, filepath.Join(old, ".git")+" is not a directory") {
 			t.Fatalf("%s: exit %d, git %v\n%s", name, r.code, h.gits, r.stderr)
@@ -915,7 +900,7 @@ func TestGuidedExistingFolderNoGit(t *testing.T) {
 	os.Remove(filepath.Join(h.root, "bin/git"))
 	old := filepath.Join(h.root, "old-repo")
 	os.Mkdir(old, 0o700)
-	h.guided(old, h.ws, "", "", "", "", "", "", "", "", "", "", "y")
+	h.guided(old, h.ws, "", "", "", "", "", "", "", "", "", "")
 	r := h.run("init")
 	if r.code != 0 || !strings.Contains(r.stderr, old+" is not a git repository, and git not found") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
