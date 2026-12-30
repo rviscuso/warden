@@ -230,6 +230,8 @@ SKIP without `CONTROLLER_IMAGE` (unless `WARDEN_E2E_BUILD=1`).
 
 ## Directories
 
+Phase 1c gives each workspace its own instance; its per-instance layout is in `docs/phase-1c.md`.
+
 Resolved with the XDG base-directory rules (`$XDG_CONFIG_HOME`, `$XDG_STATE_HOME`,
 `$XDG_DATA_HOME`, falling back to the defaults below). Created with mode 0700.
 
