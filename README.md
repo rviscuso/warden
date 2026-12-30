@@ -115,8 +115,9 @@ By default the agent reaches only the Anthropic hosts (`api.anthropic.com`,
 ```
 
 Each change shows the new `config.json` with a diff and asks y/N. It takes effect at the next
-`./warden up`, whose diff shows it. Warden writes `config.json` in its own format, so comments and
-key order you added by hand are not kept. The Anthropic hosts can't be removed.
+`./warden up`, which shows the diff and asks before applying it. Warden writes `config.json` in its
+own format, so comments and key order you added by hand are not kept. The Anthropic hosts can't
+be removed.
 
 `open` lets the agent send anything it can read (the workspace, its Claude login) to any public
 HTTPS host. Even then the proxy refuses IP addresses, private and internal addresses (your LAN,
@@ -140,8 +141,9 @@ To open a page the agent serves, such as a dev server, declare its port in
 - Every port is bound to `127.0.0.1` only, never to your network. There is no setting for it.
 - The agent's server must listen on all interfaces inside the container, not only on
   `localhost`: `next dev` does by default; Vite needs `--host`.
-- `up` shows the change in its diff and asks `y/N`, as for any other change. Then `up` and
-  `status` print each port as `http://warden.localhost:<host_port>`. Warden never opens it.
+- `up` shows the change in its diff and asks `y/N`, as for any other change (an `up` with nothing
+  changed asks nothing). Then `up` and `status` print each port as
+  `http://warden.localhost:<host_port>`. Warden never opens it.
 
 **Why `warden.localhost`.** Chrome and Firefox send every `*.localhost` name to your own machine
 with no DNS entry, and the browser treats it as a separate site from `localhost`, so the page

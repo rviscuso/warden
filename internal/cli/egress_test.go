@@ -30,7 +30,8 @@ func (h *host) setAllowAll() {
 }
 
 // TestUpWithEgressOpen: allow_all puts --allow-all in the proxy's command,
-// up warns right before Apply?, and status says so while that proxy runs.
+// every up warns (right before Apply? when it asks), and status says so
+// while that proxy runs.
 func TestUpWithEgressOpen(t *testing.T) {
 	h := upHost(t)
 	h.setAllowAll()
@@ -42,7 +43,19 @@ func TestUpWithEgressOpen(t *testing.T) {
 	if !strings.Contains(string(applied), `"--allow-all"`) {
 		t.Errorf("--allow-all not in the applied file:\n%s", applied)
 	}
-	if !strings.Contains(r.stderr, controller.OpenWarning+"\n\nApply? [y/N] ") {
+	// The first up asks nothing, but still warns.
+	if !strings.Contains(r.stderr, controller.OpenWarning+"\n") || strings.Contains(r.stderr, "Apply?") {
+		t.Errorf("first up: the warning is missing, or it asked:\n%s", r.stderr)
+	}
+	// Unchanged: warned again.
+	h.stdin = ""
+	if r = h.run("up"); r.code != ExitOK || !strings.Contains(r.stderr, controller.OpenWarning+"\n") {
+		t.Errorf("second up: %d\n%s", r.code, r.stderr)
+	}
+	// Changed: the warning comes right before Apply?.
+	h.addDomain("docs.example.com")
+	h.stdin = "y\n"
+	if r = h.run("up"); r.code != ExitOK || !strings.Contains(r.stderr, controller.OpenWarning+"\n\nApply? [y/N] ") {
 		t.Errorf("the warning must come right before Apply?:\n%s", r.stderr)
 	}
 

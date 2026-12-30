@@ -226,8 +226,8 @@ func (l *login) signIn() error {
 	return nil
 }
 
-// requireLogin is up's login check, after the other checks and before the
-// compose file is shown. Not signed in: on a terminal up offers to sign in;
+// requireLogin is up's login check, after the other checks and before
+// anything is applied. Not signed in: on a terminal up offers to sign in;
 // otherwise it stops with the fix warden login. The project is removed
 // either way.
 func (s *session) requireLogin(p Params, mptcp hardening.MPTCP) (err error) {
