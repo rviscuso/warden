@@ -29,8 +29,10 @@ GO_IMAGE=${GO_IMAGE:-$GO_IMAGE_PINNED}
 [[ -n $GO_IMAGE ]] || die "no Go image digest pinned yet: set GO_IMAGE=golang@sha256:<64 hex>"
 [[ $GO_IMAGE =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || die "GO_IMAGE must be pinned by digest (name@sha256:<64 hex>), not a tag: $GO_IMAGE"
 
-# Optional: WARDEN_E2E_BUILD=1 also tests the guided init's reference build (takes
-# minutes and network; the built image is removed afterwards unless it already existed).
+# Optional: WARDEN_E2E_BUILD=1 also tests the guided init's reference build with the stable
+# channel's newest Claude Code, and that a wrong key checksum, a corrupted signature or a
+# changed manifest fails the build (takes minutes and network; the built image is removed
+# afterwards unless it already existed).
 WARDEN_E2E_BUILD=${WARDEN_E2E_BUILD:-}
 [[ -z $WARDEN_E2E_BUILD || $WARDEN_E2E_BUILD == 1 ]] || die "WARDEN_E2E_BUILD must be 1 or unset"
 
