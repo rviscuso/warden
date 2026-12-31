@@ -51,6 +51,15 @@ Remote Control server and Docker names.
   instance name always makes a valid Remote Control name (at most 26 characters, starting with a
   letter). It isn't required to be unique.
 
+  Since #37 the name is also the controller's hostname and the prefix of untitled sessions, and
+  that carries over per instance unchanged: instance `discogs-chat` runs with
+  `hostname: w-discogs-chat` and `--remote-control-session-name-prefix w-discogs-chat`, and its
+  sign-in container (`warden-discogs-chat-login`) gets the same hostname. The Claude app's folder
+  label is the workspace's GitHub repository name, or `workspace` without a remote, with the
+  hostname added when two labels match (seen live on 2026-12-30). Since every instance mounts its
+  workspace at `/workspace`, two remote-less instances show as `workspace · w-<name>`, which
+  the hostname keeps apart.
+
 ## Files
 
 | Purpose | Today | Per instance |
