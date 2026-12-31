@@ -189,6 +189,12 @@ func commands() []*command {
 			define:  defineLogin,
 		},
 		{
+			name:    "build",
+			summary: "Rebuild the controller image with the newest Claude Code (asks y/N)",
+			detail:  "Ask guided init's image questions again with the last build's runtimes as defaults, look up the newest Claude Code of controller.claude_channel, and build the reference controller image after a y, or say it is already up to date. If the image or egress.allow changes, show the new config.json with a diff and write it on y; warden up then starts the new image. Uses the pinned daemon; changes nothing else in Docker. Needs a terminal.",
+			define:  defineBuild,
+		},
+		{
 			name:    "down",
 			summary: "Stop and remove the proxy and the controller",
 			detail:  "Stop and remove Warden's containers and networks. The agent home and the workspace are kept.",
