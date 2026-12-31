@@ -416,3 +416,24 @@ func TestAllowAll(t *testing.T) {
 		t.Error(`"yes" accepted`)
 	}
 }
+
+func TestClaudeChannel(t *testing.T) {
+	c, err := Parse(mutate(t, func(m map[string]any) { delete(sub(m, "controller"), "claude_channel") }))
+	if err != nil || c.Controller.ClaudeChannel != nil || c.Controller.Channel() != "stable" {
+		t.Fatalf("absent: %v %v", c, err)
+	}
+	for _, ch := range []string{"stable", "latest"} {
+		c, err := Parse(mutate(t, func(m map[string]any) { sub(m, "controller")["claude_channel"] = ch }))
+		if err != nil || c.Controller.Channel() != ch {
+			t.Errorf("%s: %v %v", ch, c, err)
+		}
+	}
+	for _, ch := range []string{"", "Stable", "beta", "2.1.352", " stable", "latest\n", "../latest"} {
+		expectError(t, mutate(t, func(m map[string]any) { sub(m, "controller")["claude_channel"] = ch }), "controller.claude_channel: must be")
+	}
+	for _, v := range []any{1, true, []any{"stable"}} {
+		if _, err := Parse(mutate(t, func(m map[string]any) { sub(m, "controller")["claude_channel"] = v })); err == nil {
+			t.Errorf("%v: accepted", v)
+		}
+	}
+}
