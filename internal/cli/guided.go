@@ -22,6 +22,7 @@ import (
 	"github.com/rviscuso/warden/internal/controller"
 	"github.com/rviscuso/warden/internal/docker"
 	"github.com/rviscuso/warden/internal/gitinit"
+	"github.com/rviscuso/warden/internal/instance"
 	"github.com/rviscuso/warden/internal/mounts"
 	"github.com/rviscuso/warden/internal/paths"
 	"github.com/rviscuso/warden/internal/refimage"
@@ -35,32 +36,6 @@ var (
 	guidedAllow     = config.AnthropicHosts
 	guidedResources = config.Resources{MemoryMB: 1536, CPUs: 1.5, PIDs: 512}
 )
-
-// guidedName is the Remote Control name offered by default: "w-" and the
-// workspace folder's name, lowercased, every other character the name rule
-// doesn't allow ('.', '_', a space, non-ASCII) replaced by '-', cut to 63
-// characters and with any trailing '-' removed, since a hostname label
-// can't end with one. It always passes the rule (it starts with "w"), and
-// askValid checks it anyway.
-func guidedName(workspace string) string {
-	var b strings.Builder
-	b.WriteString("w-")
-	for _, r := range filepath.Base(workspace) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
-			b.WriteRune(r)
-		case r >= 'A' && r <= 'Z':
-			b.WriteRune(r + ('a' - 'A'))
-		default:
-			b.WriteByte('-')
-		}
-	}
-	name := b.String()
-	if len(name) > 63 {
-		name = name[:63]
-	}
-	return strings.TrimRight(name, "-")
-}
 
 // errNoInput ends the guided init at EOF: nothing is written.
 var errNoInput = errors.New("no input")
@@ -79,11 +54,16 @@ type guide struct {
 
 	channel string // the Claude Code channel a build installs
 	rebuild bool   // warden build, not init
+
+	// init of a new instance (docs/phase-1c.md)
+	list   []instance.Instance // the other instances
+	preset string              // -i: the name offered by default
 }
 
-// runGuided asks for the config, writes it on "y", and returns ok. It
-// returns false after printing why when init must stop.
-func runGuided(e *env, dirs paths.Dirs, home string) bool {
+// runGuided asks for a new instance's config, writes it, and returns the
+// directories for the instance and ok. It returns false after printing why
+// when init must stop.
+func runGuided(e *env, dirs paths.Dirs, home string, list []instance.Instance) (paths.Dirs, bool) {
 	in, ok := e.stdin.(*bufio.Reader)
 	if !ok {
 		in = bufio.NewReader(e.stdin)
@@ -96,18 +76,19 @@ func runGuided(e *env, dirs paths.Dirs, home string) bool {
 	exe, err := e.executable()
 	if err != nil {
 		fmt.Fprintf(e.stderr, "warden init: cannot find the running warden binary: %v\n", err)
-		return false
+		return dirs, false
 	}
-	g := &guide{e: e, in: in, dirs: dirs, home: home, cwd: cwd, ctx: context.Background(), exe: exe, channel: config.DefaultChannel}
+	g := &guide{e: e, in: in, dirs: dirs, home: home, cwd: cwd, ctx: context.Background(), exe: exe, channel: config.DefaultChannel,
+		list: list, preset: e.instanceFlag}
 	if err := g.run(); err != nil {
 		if errors.Is(err, errNoInput) {
 			fmt.Fprintln(e.stderr, "\nwarden init: no input; nothing written")
 		} else {
 			fmt.Fprintf(e.stderr, "warden init: %v\n", err)
 		}
-		return false
+		return g.dirs, false
 	}
-	return true
+	return g.dirs, true
 }
 
 func (g *guide) say(format string, a ...any) { fmt.Fprintf(g.e.stderr, format+"\n", a...) }
@@ -163,6 +144,10 @@ func (g *guide) run() error {
 	if err != nil {
 		return err
 	}
+	inst, err := g.instanceName(ws)
+	if err != nil {
+		return err
+	}
 	allow, err := g.domains()
 	if err != nil {
 		return err
@@ -175,7 +160,7 @@ func (g *guide) run() error {
 	if err != nil {
 		return err
 	}
-	name, err := g.askValid("Remote Control name", guidedName(ws), func(s string) error {
+	name, err := g.askValid("Remote Control name", "w-"+inst, func(s string) error {
 		if config.ValidateRemoteControlName(s) != nil {
 			return fmt.Errorf("%q: use lowercase letters, digits and '-', at most 63, starting and ending with a letter or digit, such as w-my-repo", s)
 		}
@@ -201,6 +186,50 @@ func (g *guide) run() error {
 		Controller: config.Controller{Image: image, Workspace: ws, RemoteControlName: name, Resources: res},
 	}
 	return g.write(cfg)
+}
+
+// instanceName asks for the new instance's name (docs/phase-1c.md): -i's,
+// or the workspace folder's, by default. A name that breaks the rules, is
+// reserved or is taken is refused and asked again. The instance's state
+// directory is created for it, so the image step can keep its record there.
+func (g *guide) instanceName(ws string) (string, error) {
+	def := g.preset
+	if def == "" {
+		def = instance.DefaultName(ws)
+	}
+	name, err := g.askValid("Instance name", def, func(s string) error {
+		if err := instance.ValidateName(s); err != nil {
+			return err
+		}
+		for _, in := range g.list {
+			if in.Name == s {
+				return fmt.Errorf("instance %s already exists (%s): choose another name", s, in.File)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	g.dirs = g.dirs.WithInstance(name)
+	for _, d := range []string{g.dirs.InstancesStateDir(), g.dirs.InstanceStateDir()} {
+		if err := ensureDir(d, g.e.getuid()); err != nil {
+			return "", err
+		}
+	}
+	return name, nil
+}
+
+// overlaps returns why workspace w can't be a new instance's: another
+// instance's workspace is w, inside it or contains it. "" if none.
+func (g *guide) overlaps(w string) string {
+	for _, in := range instance.Conflicts(g.list, "", w) {
+		if in.Err != nil {
+			return fmt.Sprintf("instance %s's config %s doesn't load, so Warden can't tell whether its workspace overlaps %s: fix it first", in.Name, in.File, w)
+		}
+		return fmt.Sprintf("instance %s's workspace is %s: one instance per workspace, and neither may be inside the other", in.Name, in.Workspace)
+	}
+	return ""
 }
 
 // askValid asks until check accepts the answer.
@@ -231,7 +260,7 @@ func (g *guide) policy() mounts.Policy {
 func (g *guide) workspace() (string, error) {
 	def := ""
 	if g.cwd != "" {
-		if w, err := mounts.ValidateWorkspace(g.cwd, g.policy()); err == nil {
+		if w, err := mounts.ValidateWorkspace(g.cwd, g.policy()); err == nil && g.overlaps(w) == "" {
 			def = w
 		}
 	}
@@ -258,6 +287,10 @@ func (g *guide) workspace() (string, error) {
 				g.refuse("%s", workspaceHint(err, g.home))
 				continue
 			}
+			if why := g.overlaps(w); why != "" {
+				g.refuse("%s", why)
+				continue
+			}
 			ok, err := g.repo(w)
 			if err != nil {
 				return "", err
@@ -270,6 +303,10 @@ func (g *guide) workspace() (string, error) {
 		w, err := mounts.ValidateNewWorkspace(ans, g.policy())
 		if err != nil {
 			g.refuse("%s", workspaceHint(err, g.home))
+			continue
+		}
+		if why := g.overlaps(w); why != "" {
+			g.refuse("%s", why)
 			continue
 		}
 		git, err := gitinit.Find(g.e.gitPaths)
@@ -546,7 +583,7 @@ func (g *guide) runtimeImage() error {
 // current Claude Code. If the lookup fails, a build that matches otherwise
 // is reused with a warning: freshness isn't a security check.
 func (g *guide) controllerImage(allow []string) (string, []string, error) {
-	rec, err := refimage.Reusable(g.ctx, g.r, g.dirs.State, g.e.goarch)
+	rec, err := refimage.Reusable(g.ctx, g.r, g.dirs.InstanceStateDir(), g.e.goarch)
 	if rec == nil && err != nil {
 		g.say("  (the last reference build can't be reused: %v)", err)
 	}
@@ -676,7 +713,7 @@ func (g *guide) build(runtimes []string, claudeVersion string) (string, error) {
 		return "", g.again("the built image %s %v", id, err)
 	}
 	rec := refimage.Record{ImageID: id, DockerfileSHA256: sum, ClaudeVersion: claudeVersion, ClaudeChannel: g.channel, Runtimes: runtimes, BuiltAt: g.e.now().UTC()}
-	if err := refimage.SaveRecord(g.dirs.State, rec); err != nil {
+	if err := refimage.SaveRecord(g.dirs.InstanceStateDir(), rec); err != nil {
 		return "", err
 	}
 	g.say("  ✓ built %s", id)

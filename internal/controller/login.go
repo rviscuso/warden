@@ -11,20 +11,15 @@ import (
 	"github.com/rviscuso/warden/internal/compose"
 	"github.com/rviscuso/warden/internal/docker"
 	"github.com/rviscuso/warden/internal/hardening"
+	"github.com/rviscuso/warden/internal/paths"
 	"github.com/rviscuso/warden/internal/termsafe"
 )
 
-// Names of warden login's project (docs/phase-1.md, "Signing in"). They
-// differ from up's, so a stopped warden-proxy left by a failed up never
-// collides with the sign-in proxy.
-const (
-	LoginProjectName = "warden-login"
-	LoginProxyName   = "warden-login-proxy"
-	LoginName        = "warden-login"
-	LoginService     = "login"
-	LoginSandboxNet  = "warden-login-sandbox"
-	LoginEgressNet   = "warden-login-egress"
-)
+// LoginService is the sign-in service in warden login's project
+// (docs/phase-1.md, "Signing in"). The project's Docker names (Names.Login*)
+// differ from up's, so a stopped proxy left by a failed up never collides
+// with the sign-in proxy.
+const LoginService = "login"
 
 // SignInPrompt is printed before Claude Code asks its two questions.
 const SignInPrompt = "Answer Claude Code's questions with y. When it shows a link, press Ctrl-C."
@@ -32,8 +27,8 @@ const SignInPrompt = "Answer Claude Code's questions with y. When it shows a lin
 // LoginComposeFile is where warden login's compose file is written: the
 // sign-in container has the user's terminal, so the file can't come on
 // stdin as the canary's does.
-func LoginComposeFile(stateDir string) string {
-	return filepath.Join(stateDir, "compose", LoginProjectName+".json")
+func LoginComposeFile(d paths.Dirs) string {
+	return filepath.Join(d.ComposeDir(), "login.json")
 }
 
 // LoginProject builds warden login's compose project from up's parameters:
@@ -49,7 +44,7 @@ func LoginProject(p Params) (compose.File, error) {
 		}
 	}
 	proxy, err := ProxyService(ProxyParams{
-		UID: p.UID, GID: p.GID, ContainerName: LoginProxyName,
+		UID: p.UID, GID: p.GID, ContainerName: p.Names.LoginProxy,
 		RuntimeImage: p.RuntimeImage, Binary: p.Binary, Allow: p.Allow, Host: p.Host,
 		AllowAll: p.AllowAll,
 	})
@@ -61,17 +56,17 @@ func LoginProject(p Params) (compose.File, error) {
 		return compose.File{}, err
 	}
 	return compose.File{
-		Name: LoginProjectName,
+		Name: p.Names.LoginProject,
 		Services: map[string]compose.Service{
 			"proxy": proxy,
 			LoginService: {
 				Fields:        h,
-				ContainerName: LoginName,
+				ContainerName: p.Names.Login,
 				Hostname:      p.RemoteControlName, // as the server's, so its questions match
 				Image:         p.Image,
 				Entrypoint:    []string{"claude"},
 				Command:       []string{"auth", "status"},
-				Environment:   Environment(LoginProxyName),
+				Environment:   Environment(p.Names.LoginProxy),
 				Networks:      []string{"sandbox"},
 				Volumes: []compose.Bind{
 					compose.BindMount(p.Workspace, WorkspaceTarget, false),
@@ -83,8 +78,8 @@ func LoginProject(p Params) (compose.File, error) {
 			},
 		},
 		Networks: map[string]compose.Network{
-			"sandbox": {Name: LoginSandboxNet, Internal: true},
-			"egress":  {Name: LoginEgressNet},
+			"sandbox": {Name: p.Names.LoginSandboxNet, Internal: true},
+			"egress":  {Name: p.Names.LoginEgressNet},
 		},
 	}, nil
 }
@@ -110,7 +105,7 @@ func (s *session) openLogin(p Params, mptcp hardening.MPTCP) (*login, error) {
 	if err := ensurePrivateDir(s.env.Dirs.ComposeDir(), s.env.UID); err != nil {
 		return nil, err
 	}
-	file := LoginComposeFile(s.env.Dirs.State)
+	file := LoginComposeFile(s.env.Dirs)
 	if err := writeAtomic(file, b); err != nil {
 		return nil, fmt.Errorf("write %s: %w", file, err)
 	}
@@ -119,7 +114,7 @@ func (s *session) openLogin(p Params, mptcp hardening.MPTCP) (*login, error) {
 
 // run is compose run of the login service with args after its entrypoint.
 func (l *login) runArgs(terminal bool, args ...string) []string {
-	a := []string{"compose", "-p", LoginProjectName, "-f", l.file, "run", "--rm"}
+	a := []string{"compose", "-p", l.p.Names.LoginProject, "-f", l.file, "run", "--rm"}
 	if !terminal {
 		a = append(a, "-T")
 	}
@@ -131,8 +126,8 @@ func (l *login) runArgs(terminal bool, args ...string) []string {
 func (l *login) down() error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(l.s.env.Ctx), ComposeTimeout)
 	defer cancel()
-	if _, err := l.s.docker(ctx, "compose", "-p", LoginProjectName, "down"); err != nil {
-		return fmt.Errorf("removing the sign-in project failed: %w (fix: docker compose -p %s down)", err, LoginProjectName)
+	if _, err := l.s.docker(ctx, "compose", "-p", l.p.Names.LoginProject, "down"); err != nil {
+		return fmt.Errorf("removing the sign-in project failed: %w (fix: docker compose -p %s down)", err, l.p.Names.LoginProject)
 	}
 	return nil
 }
@@ -267,12 +262,12 @@ func Login(env Env) (err error) {
 	if err != nil {
 		return err
 	}
-	cs, err := s.inspect(ControllerName)
+	cs, err := s.inspect(s.names.Controller)
 	if err != nil {
 		return err
 	}
 	if cs.State == "running" {
-		return fail("run warden down first", "%s is running: two Claude Code servers would share one record of their sessions", ControllerName)
+		return fail("run warden down first", "%s is running: two Claude Code servers would share one record of their sessions", s.names.Controller)
 	}
 	p, mptcp, err := s.prepare()
 	if err != nil {

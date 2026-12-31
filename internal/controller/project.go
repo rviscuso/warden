@@ -14,17 +14,33 @@ import (
 	"github.com/rviscuso/warden/internal/compose"
 	"github.com/rviscuso/warden/internal/config"
 	"github.com/rviscuso/warden/internal/hardening"
+	"github.com/rviscuso/warden/internal/instance"
 )
 
-// Names of up's project. The canary uses others, so it can run while
-// Warden is up.
-const (
-	ProjectName    = "warden"
-	ProxyName      = "warden-proxy"
-	ControllerName = "warden-controller"
-	SandboxNet     = "warden-sandbox"
-	EgressNet      = "warden-egress"
+// Names are one instance's Docker names (docs/phase-1c.md): its up project
+// and its sign-in project. Every name starts with warden-<instance>, so two
+// instances never share one, and none is the canary's (warden-canary-*):
+// instance.ValidateName reserves canary and names ending in -login.
+type Names struct {
+	Project, Proxy, Controller, SandboxNet, EgressNet                string
+	LoginProject, LoginProxy, Login, LoginSandboxNet, LoginEgressNet string
+}
 
+// NamesFor returns the Docker names of the named instance.
+func NamesFor(inst string) (Names, error) {
+	if err := instance.ValidateName(inst); err != nil {
+		return Names{}, err
+	}
+	p := "warden-" + inst
+	return Names{
+		Project: p, Proxy: p + "-proxy", Controller: p + "-controller",
+		SandboxNet: p + "-sandbox", EgressNet: p + "-egress",
+		LoginProject: p + "-login", LoginProxy: p + "-login-proxy", Login: p + "-login",
+		LoginSandboxNet: p + "-login-sandbox", LoginEgressNet: p + "-login-egress",
+	}, nil
+}
+
+const (
 	ProxyPort       = "3128"
 	BinaryTarget    = "/warden"
 	WorkspaceTarget = "/workspace"
@@ -92,8 +108,8 @@ func ProxyService(p ProxyParams) (compose.Service, error) {
 }
 
 // Environment is the controller's environment: fixed, not configurable,
-// with proxyName the container name of its project's proxy (ProxyName, or
-// LoginProxyName for warden login). HTTPS_PROXY and https_proxy are both
+// with proxyName the container name of its project's proxy (Names.Proxy, or
+// Names.LoginProxy for warden login). HTTPS_PROXY and https_proxy are both
 // set because some tools read only one.
 // NODE_USE_ENV_PROXY=1 makes Node.js (24 and later) use them for its
 // built-in fetch and https, which otherwise ignore them and fail: the
@@ -115,6 +131,7 @@ func Environment(proxyName string) map[string]string {
 // Params are up's inputs. Workspace must be the path mount validation
 // resolved; AgentHome the directory up created or checked.
 type Params struct {
+	Names             Names // the instance's Docker names
 	UID, GID          int
 	RuntimeImage      string
 	Binary            string
@@ -158,9 +175,9 @@ func Project(p Params) (compose.File, error) {
 		return compose.File{}, err
 	}
 	proxy, err := ProxyService(ProxyParams{
-		UID: p.UID, GID: p.GID, ContainerName: ProxyName,
+		UID: p.UID, GID: p.GID, ContainerName: p.Names.Proxy,
 		RuntimeImage: p.RuntimeImage, Binary: p.Binary, Allow: p.Allow, Host: p.Host,
-		Forwards: p.Ports, ForwardTo: ControllerName, Publish: true, AllowAll: p.AllowAll,
+		Forwards: p.Ports, ForwardTo: p.Names.Controller, Publish: true, AllowAll: p.AllowAll,
 	})
 	if err != nil {
 		return compose.File{}, err
@@ -170,17 +187,17 @@ func Project(p Params) (compose.File, error) {
 		return compose.File{}, err
 	}
 	return compose.File{
-		Name: ProjectName,
+		Name: p.Names.Project,
 		Services: map[string]compose.Service{
 			"proxy": proxy,
 			"controller": {
 				Fields:        h,
-				ContainerName: ControllerName,
+				ContainerName: p.Names.Controller,
 				Hostname:      p.RemoteControlName,
 				Image:         p.Image,
 				Entrypoint:    []string{"claude"},
 				Command:       command,
-				Environment:   Environment(ProxyName),
+				Environment:   Environment(p.Names.Proxy),
 				Networks:      []string{"sandbox"},
 				Volumes: []compose.Bind{
 					compose.BindMount(p.Workspace, WorkspaceTarget, false),
@@ -190,8 +207,8 @@ func Project(p Params) (compose.File, error) {
 			},
 		},
 		Networks: map[string]compose.Network{
-			"sandbox": {Name: SandboxNet, Internal: true},
-			"egress":  {Name: EgressNet},
+			"sandbox": {Name: p.Names.SandboxNet, Internal: true},
+			"egress":  {Name: p.Names.EgressNet},
 		},
 	}, nil
 }

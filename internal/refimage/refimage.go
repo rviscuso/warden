@@ -276,7 +276,8 @@ func (b *Build) Run(ctx context.Context, r docker.Streamer, w io.Writer) (string
 	return s, nil
 }
 
-// Record is <state>/reference-image.json: the last reference build, with
+// Record is reference-image.json in an instance's state directory
+// (docs/phase-1c.md): that instance's last reference build, with
 // the runtimes it added (none: the reference image alone) and the Claude
 // Code version and channel it installed.
 type Record struct {

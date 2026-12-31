@@ -27,14 +27,13 @@ func TestResolveDefaults(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", d, want)
 	}
 	for got, want := range map[string]string{
-		d.ConfigFile():      "/home/u/.config/warden/config.json",
-		d.StateFile():       "/home/u/.local/state/warden/state.json",
-		d.ComposeDir():      "/home/u/.local/state/warden/compose",
-		d.DockerConfigDir(): "/home/u/.local/state/warden/docker-config",
-		d.BinDir():          "/home/u/.local/state/warden/bin",
-		d.CanaryDir():       "/home/u/.local/state/warden/canary",
-		d.CanaryLock():      "/home/u/.local/state/warden/canary.lock",
-		d.AgentsDir():       "/home/u/.local/share/warden/agents",
+		d.LegacyConfigFile(): "/home/u/.config/warden/config.json",
+		d.StateFile():        "/home/u/.local/state/warden/state.json",
+		d.DockerConfigDir():  "/home/u/.local/state/warden/docker-config",
+		d.BinDir():           "/home/u/.local/state/warden/bin",
+		d.CanaryDir():        "/home/u/.local/state/warden/canary",
+		d.CanaryLock():       "/home/u/.local/state/warden/canary.lock",
+		d.AgentsDir():        "/home/u/.local/share/warden/agents",
 	} {
 		if got != want {
 			t.Errorf("got %q, want %q", got, want)
@@ -210,5 +209,31 @@ func TestShellQuote(t *testing.T) {
 		if got := ShellQuote(in); got != want {
 			t.Errorf("ShellQuote(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestInstancePaths(t *testing.T) {
+	d := Dirs{Config: "/c/warden", State: "/s/warden", Share: "/d/warden"}.WithInstance("app")
+	for got, want := range map[string]string{
+		d.InstancesConfigDir(): "/c/warden/instances",
+		d.ConfigFile():         "/c/warden/instances/app.json",
+		d.LegacyConfigFile():   "/c/warden/config.json",
+		d.InstancesStateDir():  "/s/warden/instances",
+		d.InstanceStateDir():   "/s/warden/instances/app",
+		d.ControllerFile():     "/s/warden/instances/app/controller.json",
+		d.ComposeDir():         "/s/warden/instances/app/compose",
+		d.IncidentsDir():       "/s/warden/instances/app/incidents",
+		d.StateFile():          "/s/warden/state.json",
+		d.BinDir():             "/s/warden/bin",
+		d.CanaryDir():          "/s/warden/canary",
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	// An instance name may start with a digit, and its agent home is
+	// named after it.
+	if got, err := d.AgentHome("2fa"); err != nil || got != "/d/warden/agents/2fa" {
+		t.Errorf("got %q, %v", got, err)
 	}
 }

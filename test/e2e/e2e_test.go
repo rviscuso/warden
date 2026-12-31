@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,9 +53,12 @@ func mustEnv(t *testing.T, key string) string {
 }
 
 // sandbox is one isolated Warden setup: workspace and XDG dirs as siblings
-// under a fresh temp dir, never nested.
+// under a fresh temp dir, never nested, and one instance, inst. Its name is
+// random: instances share the host's Docker daemon, and so Docker names,
+// with every other Warden on it.
 type sandbox struct {
 	root, ws, config, state, share string
+	inst                           string
 }
 
 func newSandbox(t *testing.T) sandbox {
@@ -72,6 +76,7 @@ func newSandbox(t *testing.T) sandbox {
 		config: filepath.Join(root, "config"),
 		state:  filepath.Join(root, "state"),
 		share:  filepath.Join(root, "share"),
+		inst:   "e2e-" + randomSuffix(t),
 	}
 	for _, d := range []string{s.ws, s.config, s.state, s.share} {
 		if err := os.Mkdir(d, 0o700); err != nil {
@@ -85,9 +90,29 @@ func newSandbox(t *testing.T) sandbox {
 	return s
 }
 
-func (s sandbox) configFile() string { return filepath.Join(s.config, "warden", "config.json") }
-func (s sandbox) stateFile() string  { return filepath.Join(s.state, "warden", "state.json") }
-func (s sandbox) canaryDir() string  { return filepath.Join(s.state, "warden", "canary") }
+func (s sandbox) configFile() string {
+	return filepath.Join(s.config, "warden", "instances", s.inst+".json")
+}
+func (s sandbox) stateFile() string { return filepath.Join(s.state, "warden", "state.json") }
+func (s sandbox) canaryDir() string { return filepath.Join(s.state, "warden", "canary") }
+
+// instState is the instance's state directory.
+func (s sandbox) instState() string { return filepath.Join(s.state, "warden", "instances", s.inst) }
+
+// instanceCommands act on one instance (docs/phase-1c.md).
+var instanceCommands = map[string]bool{"init": true, "check": true, "up": true, "down": true, "status": true,
+	"logs": true, "login": true, "egress": true, "build": true}
+
+// withInstance puts "-i <inst>" after an instance command, unless the
+// arguments choose already: the tests run warden outside every workspace.
+func (s sandbox) withInstance(args []string) []string {
+	if len(args) == 0 || !instanceCommands[args[0]] || slices.ContainsFunc(args, func(a string) bool {
+		return a == "-i" || a == "--instance" || a == "--all"
+	}) {
+		return args
+	}
+	return append([]string{args[0], "-i", s.inst}, args[1:]...)
+}
 
 // warden runs the real binary with only HOME, PATH and the sandbox's XDG
 // directories in its environment.
@@ -99,7 +124,8 @@ func (s sandbox) warden(t *testing.T, stdin string, args ...string) (stdout, std
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, mustEnv(t, "WARDEN_E2E_BIN"), args...)
+	cmd := exec.CommandContext(ctx, mustEnv(t, "WARDEN_E2E_BIN"), s.withInstance(args)...)
+	cmd.Dir = s.root
 	cmd.Env = []string{
 		"HOME=" + home,
 		"PATH=/usr/sbin:/usr/bin:/sbin:/bin",

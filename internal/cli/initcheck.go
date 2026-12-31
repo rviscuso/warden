@@ -14,6 +14,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/rviscuso/warden/internal/checks"
+	"github.com/rviscuso/warden/internal/config"
+	"github.com/rviscuso/warden/internal/instance"
 	"github.com/rviscuso/warden/internal/paths"
 	"github.com/rviscuso/warden/internal/state"
 )
@@ -98,29 +100,56 @@ func interruptedMsg(e *env, name string) int {
 }
 
 func runInit(e *env, jsonOut bool) int {
-	dirs, home, err := e.setup()
+	// An old setup is refused before anything is created.
+	dirs, home, list, err := e.instances()
 	if err != nil {
-		fmt.Fprintf(e.stderr, "warden init: %v\n", err)
-		return ExitFail
+		return report(e, "init", err)
 	}
-	for _, d := range baseDirs(dirs) {
+	in, err := e.findInstance(dirs, list)
+	isNew := errors.Is(err, instance.ErrNotFound)
+	if err != nil && !isNew {
+		return report(e, "init", err)
+	}
+	for _, d := range append(baseDirs(dirs), dirs.InstancesConfigDir(), dirs.InstancesStateDir()) {
 		if err := ensureDir(d, e.getuid()); err != nil {
 			fmt.Fprintf(e.stderr, "warden init: %v\n", err)
 			return ExitFail
 		}
 	}
-	cfgFile := dirs.ConfigFile()
 	summary := !jsonOut && e.terminal()
-	_, statErr := os.Lstat(cfgFile)
-	if errors.Is(statErr, fs.ErrNotExist) && summary {
-		if !runGuided(e, dirs, home) {
+	switch {
+	case !isNew:
+		e.header(in)
+		dirs = dirs.WithInstance(in.Name)
+	case summary:
+		var ok bool
+		if dirs, ok = runGuided(e, dirs, home, list); !ok {
 			return ExitFail
 		}
-	} else if errors.Is(statErr, fs.ErrNotExist) {
+		in = instance.Instance{Name: dirs.Instance}
+		if cfg, err := config.Load(dirs.ConfigFile()); err == nil {
+			in.Workspace = cfg.Controller.Workspace
+		}
+		e.header(in)
+	default:
+		name := e.instanceFlag
+		if name == "" {
+			if cwd, err := e.getwd(); err == nil {
+				name = instance.DefaultName(cwd)
+			}
+		}
+		if name == "" {
+			name = "<instance name>"
+		}
+		cfgFile := dirs.WithInstance(name).ConfigFile()
 		q := paths.ShellQuote(cfgFile)
-		fmt.Fprintf(e.stderr, "warden init: no config at %s\n\n%s\nSave it, edit it, then run warden init again:\n  warden init > %s.new; mv %s.new %s\n\n",
+		fmt.Fprintf(e.stderr, "warden init: no instance here, and no terminal to set one up step by step. A new instance's config belongs at %s\n\n%s\nSave it, edit it (controller.workspace is the instance's workspace), then run warden init in that workspace:\n  warden init > %s.new; mv %s.new %s\n\n",
 			cfgFile, exampleExplanation, q, q, q)
 		io.WriteString(e.stdout, exampleConfig)
+		return ExitFail
+	}
+	if err := ensureDir(dirs.InstanceStateDir(), e.getuid()); err != nil {
+		fmt.Fprintf(e.stderr, "warden init: %v\n", err)
 		return ExitFail
 	}
 
@@ -136,19 +165,20 @@ func runInit(e *env, jsonOut bool) int {
 	if !rep.OK() {
 		return ExitFail
 	}
-	return pinDaemon(e, dirs, rep.Daemon, jsonOut, summary)
+	return pinDaemon(e, dirs, list, rep.Daemon, jsonOut, summary)
 }
 
 // pinDaemon records the daemon. Changing an existing pin to another daemon
-// or socket is a trust change and needs an explicit "y".
-func pinDaemon(e *env, dirs paths.Dirs, d state.Daemon, jsonOut, summary bool) int {
+// or socket is a trust change and needs an explicit "y"; it drops every
+// instance's controller record, since the containers they name belong to
+// the old daemon.
+func pinDaemon(e *env, dirs paths.Dirs, list []instance.Instance, d state.Daemon, jsonOut, summary bool) int {
 	msg := e.stdout
 	if jsonOut {
 		msg = e.stderr // keep stdout pure JSON
 	}
 	file := dirs.StateFile()
 	old, err := state.Load(file)
-	var keep *state.Controller // what up applied, if the daemon is the same one
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -161,15 +191,18 @@ func pinDaemon(e *env, dirs paths.Dirs, d state.Daemon, jsonOut, summary bool) i
 			fmt.Fprintln(e.stderr, "Kept the existing pin.")
 			return ExitFail
 		}
-	default:
-		keep = old.Controller
+		for _, in := range list {
+			if err := state.SaveController(dirs.WithInstance(in.Name).ControllerFile(), nil); err != nil {
+				fmt.Fprintf(e.stderr, "warden init: %v\n", err)
+				return ExitFail
+			}
+		}
 	}
 	s := &state.State{
 		Version:       1,
 		WardenVersion: e.wardenVersion(),
 		Daemon:        d,
 		InitializedAt: e.now().UTC(),
-		Controller:    keep,
 	}
 	if err := state.Save(file, s); err != nil {
 		fmt.Fprintf(e.stderr, "warden init: %v\n", err)
@@ -194,11 +227,11 @@ func confirmed(r io.Reader) bool {
 }
 
 func runCheck(e *env, jsonOut bool) int {
-	dirs, home, err := e.setup()
+	p, err := e.pick()
 	if err != nil {
-		fmt.Fprintf(e.stderr, "warden check: %v\n", err)
-		return ExitFail
+		return report(e, "check", err)
 	}
+	dirs, home := p.dirs, p.home
 	for _, d := range baseDirs(dirs) {
 		if err := paths.CheckDir(d, e.getuid()); err != nil {
 			fmt.Fprintf(e.stderr, "warden check: %v\n", err)

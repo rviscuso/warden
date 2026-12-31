@@ -60,7 +60,8 @@ func (s sandbox) wardenTTY(t *testing.T, timeout time.Duration, answers []string
 	defer ptmx.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, mustEnv(t, "WARDEN_E2E_BIN"), args...)
+	cmd := exec.CommandContext(ctx, mustEnv(t, "WARDEN_E2E_BIN"), s.withInstance(args)...)
+	cmd.Dir = s.root
 	cmd.Env = []string{
 		"HOME=" + home,
 		"PATH=/usr/sbin:/usr/bin:/sbin:/bin",
@@ -166,9 +167,9 @@ func TestGuidedInit(t *testing.T) {
 	ws := filepath.Join(s.root, "created")
 
 	var before map[string]bool
-	// The workspace (created on y), one domain and no more, egress closed,
-	// the default limits and name, then no runtimes.
-	answers := []string{ws, "y", "github.com", "", "", "", "", "", ""}
+	// The workspace (created on y), the instance name -i gave, one domain and
+	// no more, egress closed, the default limits and name, then no runtimes.
+	answers := []string{ws, "y", "", "github.com", "", "", "", "", "", ""}
 	answers = append(answers, noRuntimes()...)
 	if build {
 		before = imageIDs(t)
@@ -188,7 +189,7 @@ func TestGuidedInit(t *testing.T) {
 	}
 	c := s.loadConfig(t)
 	if c.Controller.Workspace != ws || strings.Join(c.Egress.Allow, ",") != "api.anthropic.com,platform.claude.com,github.com" ||
-		c.Controller.RemoteControlName != "w-created" || c.Controller.Resources != (config.Resources{MemoryMB: 1536, CPUs: 1.5, PIDs: 512}) {
+		c.Controller.RemoteControlName != "w-"+s.inst || c.Controller.Resources != (config.Resources{MemoryMB: 1536, CPUs: 1.5, PIDs: 512}) {
 		t.Errorf("config %+v", c)
 	}
 	head, err := os.ReadFile(filepath.Join(ws, ".git", "HEAD"))
@@ -227,7 +228,7 @@ func TestGuidedInit(t *testing.T) {
 		t.Fatalf("built image: %v", err)
 	}
 	// It has the Claude Code version init looked up, and is tagged with it.
-	rec, err := refimage.LoadRecord(filepath.Join(s.state, "warden"))
+	rec, err := refimage.LoadRecord(s.instState())
 	if err != nil || rec == nil || rec.ImageID != built || rec.ClaudeChannel != "stable" {
 		t.Fatalf("record %+v %v", rec, err)
 	}
@@ -243,8 +244,9 @@ func TestGuidedInit(t *testing.T) {
 	if err := os.Remove(s.configFile()); err != nil {
 		t.Fatal(err)
 	}
-	// The workspace, no domains, egress closed, defaults, no runtimes.
-	second := append([]string{ws, "", "", "", "", "", ""}, noRuntimes()...)
+	// The workspace, the instance name, no domains, egress closed, defaults,
+	// no runtimes.
+	second := append([]string{ws, "", "", "", "", "", "", ""}, noRuntimes()...)
 	out, code = s.wardenTTY(t, 5*time.Minute, second, "init")
 	t.Logf("second run:\n%s", out)
 	if code != 0 || !strings.Contains(out, "✓ controller image "+built+" (reference build of ") || strings.Contains(out, "building") {
@@ -327,7 +329,7 @@ func noRuntimes() []string {
 // contract, but nothing can check which Dockerfile built it.
 func recordAsBuild(t *testing.T, s sandbox, id string) {
 	t.Helper()
-	dir := filepath.Join(s.state, "warden")
+	dir := s.instState()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

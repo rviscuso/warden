@@ -108,12 +108,29 @@ func (h *host) stateDir() string  { return filepath.Join(h.xdg["XDG_STATE_HOME"]
 func (h *host) shareDir() string  { return filepath.Join(h.xdg["XDG_DATA_HOME"], "warden") }
 func (h *host) stateFile() string { return filepath.Join(h.stateDir(), "state.json") }
 
+// The tests' instance is ws, named after its workspace folder.
+func (h *host) configFile() string   { return filepath.Join(h.configDir(), "instances", "ws.json") }
+func (h *host) instStateDir() string { return filepath.Join(h.stateDir(), "instances", "ws") }
+
+// loadController reads the instance's controller record; nil if none.
+func (h *host) loadController() *state.Controller {
+	h.t.Helper()
+	c, err := state.LoadController(filepath.Join(h.instStateDir(), "controller.json"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return c
+}
+
+// writeConfig writes instance ws's config, and runs the commands from its
+// workspace, where Warden finds the instance.
 func (h *host) writeConfig() {
 	h.t.Helper()
+	h.cwd = h.ws
 	cfg := strings.Replace(exampleConfig, `"/path/to/your/repo"`, `"`+h.ws+`"`, 1)
 	cfg = strings.Replace(cfg, `"/var/run/docker.sock"`, `"`+h.sock+`"`, 1)
-	os.MkdirAll(h.configDir(), 0o700)
-	if err := os.WriteFile(filepath.Join(h.configDir(), "config.json"), []byte(cfg), 0o600); err != nil {
+	os.MkdirAll(filepath.Dir(h.configFile()), 0o700)
+	if err := os.WriteFile(h.configFile(), []byte(cfg), 0o600); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -164,7 +181,11 @@ func (h *host) run(args ...string) result {
 		h.envHook(e)
 	}
 	code := run(e, append([]string{"warden"}, args...))
-	return result{code, out.String(), errb.String()}
+	r := result{code: code, stdout: out.String(), stderr: errb.String()}
+	if first, rest, ok := strings.Cut(r.stderr, "\n"); ok && strings.HasPrefix(first, "Instance ") {
+		r.header, r.stderr = first, rest
+	}
+	return r
 }
 
 func (h *host) loadState() *state.State {
@@ -178,6 +199,7 @@ func (h *host) loadState() *state.State {
 
 func TestInitWithoutConfigPrintsExample(t *testing.T) {
 	h := newHost(t)
+	h.cwd = h.ws
 	r := h.run("init")
 	if r.code != ExitFail {
 		t.Fatalf("code %d", r.code)
@@ -188,7 +210,7 @@ func TestInitWithoutConfigPrintsExample(t *testing.T) {
 			t.Errorf("%s: %v %v", d, fi, err)
 		}
 	}
-	if !strings.Contains(r.stderr, "no config at "+filepath.Join(h.configDir(), "config.json")) ||
+	if !strings.Contains(r.stderr, "belongs at "+h.configFile()) ||
 		!strings.Contains(r.stderr, "egress.allow") || !strings.Contains(r.stderr, ".new; mv ") ||
 		!strings.Contains(r.stderr, "run warden init in a terminal") || strings.Contains(r.stderr, "runtime_image") {
 		t.Fatalf("stderr:\n%s", r.stderr)
@@ -417,18 +439,17 @@ func TestConfirmed(t *testing.T) {
 	}
 }
 
-// withController adds an up record to the pinned state.
+// withController writes an up record for the instance.
 func (h *host) withController(t *testing.T) *state.Controller {
 	t.Helper()
-	s := h.loadState()
-	s.Controller = &state.Controller{
+	c := &state.Controller{
 		AppliedCompose: "{}\n", AppliedAt: h.now,
 		ProxyID: strings.Repeat("a", 64), ControllerID: strings.Repeat("b", 64),
 	}
-	if err := state.Save(h.stateFile(), s); err != nil {
+	if err := state.SaveController(filepath.Join(h.instStateDir(), "controller.json"), c); err != nil {
 		t.Fatal(err)
 	}
-	return s.Controller
+	return c
 }
 
 // TestInitKeepsControllerForSameDaemon: re-running init doesn't forget what
@@ -442,7 +463,7 @@ func TestInitKeepsControllerForSameDaemon(t *testing.T) {
 	if r := h.run("init"); r.code != ExitOK {
 		t.Fatal(r.stderr)
 	}
-	if got := h.loadState().Controller; got == nil || *got != *want {
+	if got := h.loadController(); got == nil || *got != *want {
 		t.Fatalf("controller record %+v, want %+v", got, want)
 	}
 }
@@ -458,7 +479,7 @@ func TestInitRepinDropsController(t *testing.T) {
 	if r := h.run("init"); r.code != ExitOK {
 		t.Fatal(r.stderr)
 	}
-	if got := h.loadState().Controller; got != nil {
+	if got := h.loadController(); got != nil {
 		t.Fatalf("controller record kept across a re-pin: %+v", got)
 	}
 }

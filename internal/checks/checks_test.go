@@ -55,8 +55,8 @@ func newHarness(t *testing.T) *harness {
 		Config: filepath.Join(root, "config", "warden"),
 		State:  filepath.Join(root, "state", "warden"),
 		Share:  filepath.Join(root, "share", "warden"),
-	}
-	for _, d := range []string{filepath.Join(root, "home"), h.ws, filepath.Join(h.ws, ".git"), dirs.Config, dirs.State, dirs.Share, dirs.DockerConfigDir(), filepath.Join(root, "hostfs/sys/fs/cgroup"), filepath.Join(root, "bin")} {
+	}.WithInstance("app")
+	for _, d := range []string{filepath.Join(root, "home"), h.ws, filepath.Join(h.ws, ".git"), dirs.Config, dirs.InstancesConfigDir(), dirs.State, dirs.InstanceStateDir(), dirs.Share, dirs.DockerConfigDir(), filepath.Join(root, "hostfs/sys/fs/cgroup"), filepath.Join(root, "bin")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +122,7 @@ func (h *harness) writeConfig(workspace, socket string) {
   "controller": {"image": "` + digest + `", "workspace": "` + workspace + `",
     "remote_control_name": "warden", "resources": {"memory_mb": 1536, "cpus": 1.5, "pids": 512}}
 }`
-	if err := os.WriteFile(filepath.Join(h.root, "config/warden/config.json"), []byte(cfg), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(h.root, "config/warden/instances/app.json"), []byte(cfg), 0o600); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -181,7 +181,7 @@ func TestAllPassInit(t *testing.T) {
 	if !rep.OK() {
 		t.Fatal("report not OK")
 	}
-	want := []string{"config.valid", "workspace.valid", "workspace.git", "host.not-root", "host.os", "host.cgroup2",
+	want := []string{"config.valid", "workspace.valid", "workspace.git", "workspace.unique", "host.not-root", "host.os", "host.cgroup2",
 		"host.docker-cli", "host.docker-access", "host.compose", "daemon.reachable", "daemon.mode",
 		"daemon.cgroup", "daemon.seccomp", "daemon.apparmor", "daemon.version", "host.shared-mounts"}
 	for _, c := range canaryIDs() {
@@ -363,7 +363,7 @@ func TestUnreachable(t *testing.T) {
 
 func TestConfigMissing(t *testing.T) {
 	h := newHarness(t)
-	os.Remove(filepath.Join(h.root, "config/warden/config.json"))
+	os.Remove(filepath.Join(h.root, "config/warden/instances/app.json"))
 	rep := h.run()
 	r := expect(t, rep, "config.valid", Fail, "does not exist")
 	if !strings.Contains(r.Fix, "warden init prints an example") {
@@ -380,7 +380,7 @@ func TestConfigMissing(t *testing.T) {
 
 func TestConfigInvalid(t *testing.T) {
 	h := newHarness(t)
-	os.WriteFile(filepath.Join(h.root, "config/warden/config.json"), []byte(`{"version":2}`), 0o600)
+	os.WriteFile(filepath.Join(h.root, "config/warden/instances/app.json"), []byte(`{"version":2}`), 0o600)
 	expect(t, h.run(), "config.valid", Fail, "version: must be 1")
 }
 
@@ -699,15 +699,25 @@ func TestEmptySystemDirsMeanTheDefault(t *testing.T) {
 	expect(t, h.run(), "workspace.valid", Fail, "workspace /tmp refused")
 }
 
-// recordUp writes a state file whose controller record names proxyID and
-// controllerID, as up leaves it.
+// recordUp writes a state file, and the instance's controller record naming
+// proxyID and controllerID, as up leaves them.
 func (h *harness) recordUp(proxyID, controllerID string) {
 	h.t.Helper()
-	s := &state.State{
-		Version: 1, Daemon: state.Daemon{ID: zeroID, Socket: h.sock}, InitializedAt: time.Now(),
-		Controller: &state.Controller{AppliedCompose: "{}", AppliedAt: time.Now(), ProxyID: proxyID, ControllerID: controllerID},
-	}
+	h.recordUpFor("app", proxyID, controllerID)
+}
+
+// recordUpFor writes the named instance's controller record, and the state
+// file.
+func (h *harness) recordUpFor(inst, proxyID, controllerID string) {
+	h.t.Helper()
+	s := &state.State{Version: 1, Daemon: state.Daemon{ID: zeroID, Socket: h.sock}, InitializedAt: time.Now()}
 	if err := state.Save(h.env.Dirs.StateFile(), s); err != nil {
+		h.t.Fatal(err)
+	}
+	d := h.env.Dirs.WithInstance(inst)
+	os.MkdirAll(d.InstanceStateDir(), 0o700)
+	c := &state.Controller{AppliedCompose: "{}", AppliedAt: time.Now(), ProxyID: proxyID, ControllerID: controllerID}
+	if err := state.SaveController(d.ControllerFile(), c); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -728,7 +738,7 @@ func containerJSON(id, name string, ms ...mnt) string {
 func TestSharedMountsWardensOwn(t *testing.T) {
 	pID, cID, other := fixtureIDs[0], fixtureIDs[1], fixtureIDs[2]
 	h0 := newHarness(t)
-	home := filepath.Join(h0.env.Dirs.Share, "agents", "controller")
+	home := filepath.Join(h0.env.Dirs.Share, "agents", "app")
 	bin := filepath.Join(h0.env.Dirs.State, "bin", "warden-"+strings.Repeat("a", 64))
 	ws := h0.ws
 	// Paths differ per harness root: rebuild them for each case.
@@ -736,8 +746,8 @@ func TestSharedMountsWardensOwn(t *testing.T) {
 
 	good := func(h *harness) []string {
 		return []string{
-			containerJSON(pID, "warden-proxy", mnt{fix(h, bin), "/warden"}),
-			containerJSON(cID, "warden-controller", mnt{fix(h, ws), "/workspace"}, mnt{fix(h, home), "/home/agent"}),
+			containerJSON(pID, "warden-app-proxy", mnt{fix(h, bin), "/warden"}),
+			containerJSON(cID, "warden-app-controller", mnt{fix(h, ws), "/workspace"}, mnt{fix(h, home), "/home/agent"}),
 		}
 	}
 	t.Run("allowed", func(t *testing.T) {
@@ -746,30 +756,30 @@ func TestSharedMountsWardensOwn(t *testing.T) {
 		cs := good(h)
 		h.fake.On(argsPS, dockertest.Response{Stdout: pID + "\n" + cID})
 		h.fake.On(inspectArgs(pID, cID), dockertest.Response{Stdout: "[" + strings.Join(cs, ",") + "]"})
-		expect(t, h.run(), "host.shared-mounts", Pass, "Warden's own mounts allowed on warden-proxy, warden-controller")
+		expect(t, h.run(), "host.shared-mounts", Pass, "Warden's own mounts allowed on warden-app-proxy, warden-app-controller")
 	})
 	cases := map[string]func(h *harness) (record bool, cs []string){
 		"not recorded": func(h *harness) (bool, []string) { return false, good(h) },
 		"unrecorded ID": func(h *harness) (bool, []string) {
-			return true, []string{containerJSON(other, "warden-controller", mnt{fix(h, ws), "/workspace"})}
+			return true, []string{containerJSON(other, "warden-app-controller", mnt{fix(h, ws), "/workspace"})}
 		},
 		"extra mount on the controller": func(h *harness) (bool, []string) {
-			return true, []string{containerJSON(cID, "warden-controller", mnt{fix(h, ws), "/workspace"}, mnt{h.env.Dirs.Config, "/cfg"})}
+			return true, []string{containerJSON(cID, "warden-app-controller", mnt{fix(h, ws), "/workspace"}, mnt{h.env.Dirs.Config, "/cfg"})}
 		},
 		"workspace at another target": func(h *harness) (bool, []string) {
-			return true, []string{containerJSON(cID, "warden-controller", mnt{fix(h, ws), "/src"})}
+			return true, []string{containerJSON(cID, "warden-app-controller", mnt{fix(h, ws), "/src"})}
 		},
 		"roles swapped": func(h *harness) (bool, []string) {
-			return true, []string{containerJSON(pID, "warden-proxy", mnt{fix(h, ws), "/workspace"})}
+			return true, []string{containerJSON(pID, "warden-app-proxy", mnt{fix(h, ws), "/workspace"})}
 		},
 		"binary in the controller": func(h *harness) (bool, []string) {
-			return true, []string{containerJSON(cID, "warden-controller", mnt{fix(h, bin), "/warden"})}
+			return true, []string{containerJSON(cID, "warden-app-controller", mnt{fix(h, bin), "/warden"})}
 		},
 		"state dir in the proxy": func(h *harness) (bool, []string) {
-			return true, []string{containerJSON(pID, "warden-proxy", mnt{h.env.Dirs.State, "/warden"})}
+			return true, []string{containerJSON(pID, "warden-app-proxy", mnt{h.env.Dirs.State, "/warden"})}
 		},
 		"not a binary copy": func(h *harness) (bool, []string) {
-			return true, []string{containerJSON(pID, "warden-proxy", mnt{filepath.Join(h.env.Dirs.State, "bin", "warden-x"), "/warden"})}
+			return true, []string{containerJSON(pID, "warden-app-proxy", mnt{filepath.Join(h.env.Dirs.State, "bin", "warden-x"), "/warden"})}
 		},
 	}
 	for name, fn := range cases {
@@ -799,8 +809,8 @@ func TestSharedMountsAfterDown(t *testing.T) {
 	h.recordUp("", "")
 	cID := fixtureIDs[1]
 	h.fake.On(argsPS, dockertest.Response{Stdout: cID})
-	h.fake.On(inspectArgs(cID), dockertest.Response{Stdout: "[" + containerJSON(cID, "warden-controller", mnt{h.ws, "/workspace"}) + "]"})
-	expect(t, h.run(), "host.shared-mounts", Fail, "warden-controller")
+	h.fake.On(inspectArgs(cID), dockertest.Response{Stdout: "[" + containerJSON(cID, "warden-app-controller", mnt{h.ws, "/workspace"}) + "]"})
+	expect(t, h.run(), "host.shared-mounts", Fail, "warden-app-controller")
 }
 
 func TestControllerImageOnlyInCheckMode(t *testing.T) {
@@ -853,12 +863,12 @@ func TestControllerImageByDigestShowsTheID(t *testing.T) {
 	h := newHarness(t)
 	h.env.Mode = ModeCheck
 	ref := "registry.example/warden/controller@sha256:" + strings.Repeat("ab", 32)
-	cfg, err := os.ReadFile(filepath.Join(h.root, "config/warden/config.json"))
+	cfg, err := os.ReadFile(filepath.Join(h.root, "config/warden/instances/app.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg = []byte(strings.Replace(string(cfg), `"image": "sha256:`+strings.Repeat("0", 64)+`"`, `"image": "`+ref+`"`, 1))
-	h.write("config/warden/config.json", string(cfg), 0o600)
+	h.write("config/warden/instances/app.json", string(cfg), 0o600)
 	h.fake.On([]string{"image", "inspect", "--format", "{{json .}}", ref}, dockertest.Response{Stdout: h.fixture("image-inspect-good.json")})
 	expect(t, h.run(), "controller.image", Pass, ref+" is sha256:"+strings.Repeat("0", 64))
 }
@@ -866,7 +876,7 @@ func TestControllerImageByDigestShowsTheID(t *testing.T) {
 // declarePorts adds controller.ports to the harness config.
 func (h *harness) declarePorts(ports string) {
 	h.t.Helper()
-	file := filepath.Join(h.root, "config/warden/config.json")
+	file := filepath.Join(h.root, "config/warden/instances/app.json")
 	cfg, err := os.ReadFile(file)
 	if err != nil {
 		h.t.Fatal(err)
@@ -875,7 +885,7 @@ func (h *harness) declarePorts(ports string) {
 	if out == string(cfg) {
 		h.t.Fatal("no place for ports in the config")
 	}
-	h.write("config/warden/config.json", out, 0o600)
+	h.write("config/warden/instances/app.json", out, 0o600)
 }
 
 // busyListen fails for the given addresses, and listens for real (on a
@@ -970,7 +980,7 @@ func TestHostPortsHeldByWardensProxy(t *testing.T) {
 		h := setup(t)
 		h.recordUp(pID, cID)
 		h.fake.On(inspect, dockertest.Response{ExitCode: 1, Stderr: "No such container"})
-		expect(t, h.run(), "host.ports", Fail, "Warden's own proxy can't be checked")
+		expect(t, h.run(), "host.ports", Fail, "Warden's own proxies can't be checked")
 	})
 }
 
@@ -1011,7 +1021,7 @@ func TestWorkspaceGit(t *testing.T) {
 func (h *harness) recordBuild(id, version, channel string) {
 	h.t.Helper()
 	rec := refimage.Record{ImageID: id, DockerfileSHA256: images.DockerfileSHA256(), ClaudeVersion: version, ClaudeChannel: channel, Runtimes: []string{}, BuiltAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
-	if err := refimage.SaveRecord(h.env.Dirs.State, rec); err != nil {
+	if err := refimage.SaveRecord(h.env.Dirs.InstanceStateDir(), rec); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -1070,10 +1080,119 @@ func TestClaudeVersion(t *testing.T) {
 		t.Fatalf("fix %q", r.Fix)
 	}
 	// An unreadable record warns; it never fails.
-	h.write("state/warden/reference-image.json", "{", 0o600)
+	h.write("state/warden/instances/app/reference-image.json", "{", 0o600)
 	expect(t, h.run(), "controller.claude-version", Warn, "not checked: ")
 	// A failing controller.image: not checked.
 	h.fake.On(argsCtrlImage, dockertest.Response{ExitCode: 1, Stderr: "Error: No such image"})
 	rep = h.run()
 	expect(t, rep, "controller.claude-version", Pass, "not checked: controller.image did not pass")
+}
+
+// writeInstance writes another instance's config, its workspace ws (a
+// repository root).
+func (h *harness) writeInstance(name, ws string) {
+	h.t.Helper()
+	os.MkdirAll(filepath.Join(ws, ".git"), 0o700)
+	cfg, err := os.ReadFile(h.env.Dirs.ConfigFile())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	out := strings.Replace(string(cfg), `"workspace": "`+h.ws+`"`, `"workspace": "`+ws+`"`, 1)
+	if err := os.WriteFile(h.env.Dirs.WithInstance(name).ConfigFile(), []byte(out), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// workspace.unique: one instance per workspace (docs/phase-1c.md).
+func TestWorkspaceUnique(t *testing.T) {
+	h := newHarness(t)
+	expect(t, h.run(), "workspace.unique", Pass, "0 other instance(s)")
+
+	h.writeInstance("site", filepath.Join(h.root, "site"))
+	expect(t, h.run(), "workspace.unique", Pass, "1 other instance(s)")
+
+	for name, ws := range map[string]string{
+		"the same workspace":   h.ws,
+		"inside this one":      filepath.Join(h.ws, "sub"),
+		"containing this one":  h.root,
+		"through a symlink to": filepath.Join(h.root, "link"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			os.Symlink(h.ws, filepath.Join(h.root, "link"))
+			h.writeInstance("site", ws)
+			r := expect(t, h.run(), "workspace.unique", Fail, "instance site's workspace is ")
+			if !strings.Contains(r.Fix, "one instance per workspace") {
+				t.Fatalf("fix %q", r.Fix)
+			}
+		})
+	}
+
+	// Another instance's config that doesn't load fails it: its workspace
+	// can't be proven apart.
+	os.WriteFile(h.env.Dirs.WithInstance("site").ConfigFile(), []byte("{"), 0o600)
+	expect(t, h.run(), "workspace.unique", Fail, "instance site's config ")
+
+	// A file in the instances directory that isn't an instance config.
+	os.Remove(h.env.Dirs.WithInstance("site").ConfigFile())
+	os.WriteFile(filepath.Join(h.env.Dirs.InstancesConfigDir(), "notes.txt"), nil, 0o600)
+	expect(t, h.run(), "workspace.unique", Fail, "not an instance config")
+}
+
+// A port another instance's running proxy publishes fails, naming it.
+func TestHostPortsHeldByAnotherInstance(t *testing.T) {
+	pID, cID := fixtureIDs[0], fixtureIDs[1]
+	h := newHarness(t)
+	h.run()
+	h.env.Mode = ModeCheck
+	h.declarePorts(`[{"port": 3000}]`)
+	h.env.HostListen = busyListen("127.0.0.1:3000")
+	h.writeInstance("site", filepath.Join(h.root, "site"))
+	h.recordUpFor("site", pID, cID)
+	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{json .NetworkSettings.Ports}}", pID},
+		dockertest.Response{Stdout: `{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":"3000"}]}`})
+	expect(t, h.run(), "host.ports", Fail, "127.0.0.1:3000 (published by instance site's proxy")
+}
+
+// Another instance's own containers may have its own mounts: its
+// workspace and its agent home, by the IDs its up recorded. Its controller
+// mounting this instance's workspace or agent home is a finding.
+func TestSharedMountsAnotherInstance(t *testing.T) {
+	pID, cID, sp, sc := fixtureIDs[0], fixtureIDs[1], fixtureIDs[2], fixtureIDs[3]
+	run := func(t *testing.T, siteMounts ...mnt) Result {
+		h := newHarness(t)
+		site := filepath.Join(h.root, "site")
+		h.writeInstance("site", site)
+		h.recordUp(pID, cID)
+		h.recordUpFor("site", sp, sc)
+		bin := filepath.Join(h.env.Dirs.State, "bin", "warden-"+strings.Repeat("a", 64))
+		for i := range siteMounts {
+			siteMounts[i].src = strings.NewReplacer("@SITE@", site, "@WS@", h.ws, "@SHARE@", h.env.Dirs.Share).Replace(siteMounts[i].src)
+		}
+		cs := []string{
+			containerJSON(pID, "warden-app-proxy", mnt{bin, "/warden"}),
+			containerJSON(cID, "warden-app-controller", mnt{h.ws, "/workspace"}, mnt{filepath.Join(h.env.Dirs.Share, "agents", "app"), "/home/agent"}),
+			containerJSON(sp, "warden-site-proxy", mnt{bin, "/warden"}),
+			containerJSON(sc, "warden-site-controller", siteMounts...),
+		}
+		ids := []string{pID, cID, sp, sc}
+		h.fake.On(argsPS, dockertest.Response{Stdout: strings.Join(ids, "\n")})
+		h.fake.On(inspectArgs(ids...), dockertest.Response{Stdout: "[" + strings.Join(cs, ",") + "]"})
+		return result(t, h.run(), "host.shared-mounts")
+	}
+	r := run(t, mnt{"@SITE@", "/workspace"}, mnt{"@SHARE@/agents/site", "/home/agent"})
+	if r.Status != Pass || !strings.Contains(r.Detail, "warden-site-controller") {
+		t.Fatalf("%+v", r)
+	}
+	for name, m := range map[string]mnt{
+		"this workspace":       {"@WS@", "/workspace"},
+		"this agent home":      {"@SHARE@/agents/app", "/home/agent"},
+		"its home elsewhere":   {"@SHARE@/agents/site", "/workspace"},
+		"the agents directory": {"@SHARE@/agents", "/home/agent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if r := run(t, m); r.Status != Fail || !strings.Contains(r.Detail, "warden-site-controller") {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
 }

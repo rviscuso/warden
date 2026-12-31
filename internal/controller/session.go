@@ -58,12 +58,12 @@ func printSessionLink(w io.Writer, link string, terminal bool) {
 // then termsafe. Docker keeps the two streams apart; the server stamps each
 // line with the time, so logLines can order them.
 func (s *session) controllerLog(n int) (stdout, stderr string, err error) {
-	out, errOut, code, err := s.r.Run(s.env.Ctx, []string{"logs", "--tail", fmt.Sprint(n), ControllerName}, nil)
+	out, errOut, code, err := s.r.Run(s.env.Ctx, []string{"logs", "--tail", fmt.Sprint(n), s.names.Controller}, nil)
 	if err != nil {
 		return "", "", err
 	}
 	if code != 0 {
-		return "", "", fmt.Errorf("docker logs %s exited %d: %s", ControllerName, code, strings.TrimSpace(termsafe.String(string(errOut))))
+		return "", "", fmt.Errorf("docker logs %s exited %d: %s", s.names.Controller, code, strings.TrimSpace(termsafe.String(string(errOut))))
 	}
 	clean := func(b []byte) string {
 		return termsafe.String(StripTerminal(strings.ReplaceAll(string(b), "\r\n", "\n")))
@@ -157,8 +157,8 @@ func (s *session) exited(file string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(env.Ctx), ComposeTimeout)
 	defer cancel()
-	if _, err := s.docker(ctx, "compose", "-p", ProjectName, "-f", file, "stop", "-t", "0"); err != nil {
-		return fail("stop them yourself: docker compose -p warden stop -t 0; then run warden down",
+	if _, err := s.docker(ctx, "compose", "-p", s.names.Project, "-f", file, "stop", "-t", "0"); err != nil {
+		return fail("stop them yourself: docker compose -p "+s.names.Project+" stop -t 0; then run warden down",
 			"Claude Code exited, and stopping the proxy failed: %v", err)
 	}
 	return fail("if the log asks for a login, for trust in /workspace or to enable Remote Control, run warden login; then warden down and warden up",
@@ -169,7 +169,7 @@ func (s *session) exited(file string) error {
 // controller to be running still, then say where the sessions are.
 func (s *session) reportSession(file, name string) error {
 	s.env.Sleep(SessionWait)
-	up, _, err := s.running(s.st.Controller.ControllerID)
+	up, _, err := s.running(s.ctrl.ControllerID)
 	if err != nil {
 		return fail("run warden status", "can't tell whether Claude Code is still running: %v", err)
 	}

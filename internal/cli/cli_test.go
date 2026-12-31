@@ -10,6 +10,9 @@ import (
 type result struct {
 	code           int
 	stdout, stderr string
+	// header is the first line of stderr when it names the instance
+	// ("Instance ws (…)"); stderr is the rest.
+	header string
 }
 
 func runWith(t *testing.T, vars map[string]string, bi *debug.BuildInfo, args ...string) result {
@@ -26,7 +29,7 @@ func runWith(t *testing.T, vars map[string]string, bi *debug.BuildInfo, args ...
 		geteuid: func() int { return euid },
 	}
 	code := run(e, append([]string{"warden"}, args...))
-	return result{code, out.String(), errb.String()}
+	return result{code: code, stdout: out.String(), stderr: errb.String()}
 }
 
 func runCLI(t *testing.T, args ...string) result {
@@ -199,7 +202,7 @@ func runWithBuildTime(t *testing.T, bi *debug.BuildInfo, buildTime string, args 
 		geteuid:   func() int { return euid },
 	}
 	code := run(e, append([]string{"warden"}, args...))
-	return result{code, out.String(), errb.String()}
+	return result{code: code, stdout: out.String(), stderr: errb.String()}
 }
 
 func TestVersionWithoutBuildInfo(t *testing.T) {

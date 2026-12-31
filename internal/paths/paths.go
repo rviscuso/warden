@@ -19,6 +19,10 @@ type Dirs struct {
 	Config string // $XDG_CONFIG_HOME/warden, default ~/.config/warden
 	State  string // $XDG_STATE_HOME/warden, default ~/.local/state/warden
 	Share  string // $XDG_DATA_HOME/warden, default ~/.local/share/warden
+	// Instance is the instance the per-instance paths below belong to
+	// (docs/phase-1c.md). Empty: no instance chosen, and those paths name
+	// nothing usable.
+	Instance string
 }
 
 // Resolve computes Warden's directories for the user whose home directory is
@@ -43,17 +47,39 @@ func Resolve(home string, getenv func(string) string) (Dirs, error) {
 	}, nil
 }
 
-// ConfigFile is config.json in the config directory.
-func (d Dirs) ConfigFile() string { return filepath.Join(d.Config, "config.json") }
+// WithInstance returns d for the named instance.
+func (d Dirs) WithInstance(name string) Dirs { d.Instance = name; return d }
 
-// StateFile is state.json in the state directory.
+// InstancesConfigDir holds one config file per instance.
+func (d Dirs) InstancesConfigDir() string { return filepath.Join(d.Config, "instances") }
+
+// ConfigFile is the instance's config: instances/<name>.json.
+func (d Dirs) ConfigFile() string { return filepath.Join(d.InstancesConfigDir(), d.Instance+".json") }
+
+// LegacyConfigFile is phase 1's single config.json. Its presence without
+// InstancesConfigDir marks an old setup, which every command refuses.
+func (d Dirs) LegacyConfigFile() string { return filepath.Join(d.Config, "config.json") }
+
+// InstancesStateDir holds one state directory per instance.
+func (d Dirs) InstancesStateDir() string { return filepath.Join(d.State, "instances") }
+
+// InstanceStateDir is the instance's state directory: its controller
+// record, compose files, incidents and reference build record.
+func (d Dirs) InstanceStateDir() string { return filepath.Join(d.InstancesStateDir(), d.Instance) }
+
+// ControllerFile is the instance's controller record (what up applied).
+func (d Dirs) ControllerFile() string { return filepath.Join(d.InstanceStateDir(), "controller.json") }
+
+// StateFile is state.json in the state directory: the daemon pin, shared
+// by every instance.
 func (d Dirs) StateFile() string { return filepath.Join(d.State, "state.json") }
 
-// ComposeDir holds generated compose files.
-func (d Dirs) ComposeDir() string { return filepath.Join(d.State, "compose") }
+// ComposeDir holds the instance's generated compose files.
+func (d Dirs) ComposeDir() string { return filepath.Join(d.InstanceStateDir(), "compose") }
 
-// IncidentsDir holds the evidence of failed post-start verifications.
-func (d Dirs) IncidentsDir() string { return filepath.Join(d.State, "incidents") }
+// IncidentsDir holds the evidence of the instance's failed post-start
+// verifications.
+func (d Dirs) IncidentsDir() string { return filepath.Join(d.InstanceStateDir(), "incidents") }
 
 // DockerConfigDir is the empty DOCKER_CONFIG Warden passes to the docker CLI.
 func (d Dirs) DockerConfigDir() string { return filepath.Join(d.State, "docker-config") }
@@ -71,7 +97,7 @@ func (d Dirs) CanaryLock() string { return filepath.Join(d.State, "canary.lock")
 // AgentsDir holds one home directory per agent.
 func (d Dirs) AgentsDir() string { return filepath.Join(d.Share, "agents") }
 
-var agentName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+var agentName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 // AgentHome is the home directory of the named agent. The name must be a
 // simple lowercase identifier, so it can't escape AgentsDir.

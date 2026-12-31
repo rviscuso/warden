@@ -1,5 +1,5 @@
 {
-  "name": "warden-login",
+  "name": "warden-app-login",
   "services": {
     "login": {
       "user": "1000:1000",
@@ -25,7 +25,7 @@
       },
       "restart": "no",
       "pull_policy": "never",
-      "container_name": "warden-login",
+      "container_name": "warden-app-login",
       "hostname": "warden",
       "image": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
       "entrypoint": [
@@ -41,9 +41,9 @@
         "DISABLE_ERROR_REPORTING": "1",
         "DISABLE_TELEMETRY": "1",
         "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
-        "HTTPS_PROXY": "http://warden-login-proxy:3128",
+        "HTTPS_PROXY": "http://warden-app-login-proxy:3128",
         "NODE_USE_ENV_PROXY": "1",
-        "https_proxy": "http://warden-login-proxy:3128"
+        "https_proxy": "http://warden-app-login-proxy:3128"
       },
       "networks": [
         "sandbox"
@@ -60,7 +60,7 @@
         },
         {
           "type": "bind",
-          "source": "/srv/share/warden/agents/controller",
+          "source": "/srv/share/warden/agents/app",
           "target": "/home/agent",
           "read_only": false,
           "bind": {
@@ -98,7 +98,7 @@
       },
       "restart": "no",
       "pull_policy": "never",
-      "container_name": "warden-login-proxy",
+      "container_name": "warden-app-login-proxy",
       "image": "busybox@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       "entrypoint": [
         "/warden"
@@ -136,10 +136,10 @@
   },
   "networks": {
     "egress": {
-      "name": "warden-login-egress"
+      "name": "warden-app-login-egress"
     },
     "sandbox": {
-      "name": "warden-login-sandbox",
+      "name": "warden-app-login-sandbox",
       "internal": true
     }
   }

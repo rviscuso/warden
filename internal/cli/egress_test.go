@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,7 +14,7 @@ import (
 // setAllowAll turns egress.allow_all on in the test config.
 func (h *host) setAllowAll() {
 	h.t.Helper()
-	file := filepath.Join(h.configDir(), "config.json")
+	file := h.configFile()
 	b, err := os.ReadFile(file)
 	if err != nil {
 		h.t.Fatal(err)
@@ -59,8 +58,8 @@ func TestUpWithEgressOpen(t *testing.T) {
 		t.Errorf("the warning must come right before Apply?:\n%s", r.stderr)
 	}
 
-	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
-	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
 	r = h.run("status")
 	if !strings.HasPrefix(r.stdout, controller.OpenStatus+"\n\n") {
 		t.Errorf("status:\n%s", r.stdout)
@@ -80,8 +79,8 @@ func TestUpWithEgressClosed(t *testing.T) {
 	if r.code != ExitOK || strings.Contains(string(applied), "--allow-all") || strings.Contains(r.stderr, "EGRESS OPEN") {
 		t.Fatalf("%d\n%s\n%s", r.code, applied, r.stderr)
 	}
-	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
-	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
 	if r := h.run("status"); strings.Contains(r.stdout, "EGRESS OPEN") {
 		t.Errorf("status:\n%s", r.stdout)
 	}
@@ -139,7 +138,7 @@ func (h *host) egress() struct {
 }
 
 func (h *host) configBytes() string {
-	b, _ := os.ReadFile(filepath.Join(h.configDir(), "config.json"))
+	b, _ := os.ReadFile(h.configFile())
 	return string(b)
 }
 

@@ -93,33 +93,33 @@ func TestUpInterrupted(t *testing.T) {
 		if r.code != ExitFail || !strings.Contains(r.stderr, "warden up: interrupted") || strings.Contains(r.stderr, "Apply?") {
 			t.Fatalf("%d\n%s", r.code, r.stderr)
 		}
-		if countCalls(h, checkstest.ArgsDown...) != downs+1 || h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
+		if countCalls(h, checkstest.ArgsDown...) != downs+1 || h.called("compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d") {
 			t.Error("the canary was not removed, or up went on to apply")
 		}
 	})
 	t.Run("during up -d", func(t *testing.T) {
 		h := upHost(t)
-		h.interruptAt([]string{"compose", "-p", "warden", "-f", h.composeFile(), "up", "-d"}, dockertest.Response{})
+		h.interruptAt([]string{"compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d"}, dockertest.Response{})
 		r := h.run("up")
 		if r.code != ExitFail || !strings.Contains(r.stderr, "what it started was stopped") || strings.Contains(r.stdout, "Verified") {
 			t.Fatalf("%d\n%s", r.code, r.stderr)
 		}
-		if !h.called("compose", "-p", "warden", "-f", h.composeFile(), "stop", "-t", "0") {
+		if !h.called("compose", "-p", "warden-ws", "-f", h.composeFile(), "stop", "-t", "0") {
 			t.Error("nothing was stopped")
 		}
 	})
 	t.Run("during verification", func(t *testing.T) {
 		h := upHost(t)
-		h.interruptAt(running("warden-proxy"), dockertest.Response{Stdout: "true 600\n"})
+		h.interruptAt(running("warden-ws-proxy"), dockertest.Response{Stdout: "true 600\n"})
 		r := h.run("up")
 		if r.code != ExitFail || !strings.Contains(r.stderr, "interrupted during verification") ||
 			!strings.Contains(r.stderr, "what it started was stopped") || strings.Contains(r.stdout, "Verified") {
 			t.Fatalf("%d\n%s", r.code, r.stderr)
 		}
-		if !h.called("compose", "-p", "warden", "-f", h.composeFile(), "stop", "-t", "0") {
+		if !h.called("compose", "-p", "warden-ws", "-f", h.composeFile(), "stop", "-t", "0") {
 			t.Error("nothing was stopped")
 		}
-		if c := h.loadState().Controller; c == nil || c.Incident != "" {
+		if c := h.loadController(); c == nil || c.Incident != "" {
 			t.Errorf("an interrupt was recorded as an incident: %+v", c)
 		}
 	})

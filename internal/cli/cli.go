@@ -85,6 +85,10 @@ type env struct {
 	signals  func() (context.Context, context.CancelFunc) // done on SIGTERM or SIGINT
 	resolver proxy.Resolver
 	dialer   proxy.Dialer
+
+	// instanceFlag is -i/--instance; picked the instance chosen (pick).
+	instanceFlag string
+	picked       *picked
 }
 
 // Run executes the command line args (args[0] is the program name) and
@@ -144,7 +148,10 @@ type command struct {
 	summary string
 	detail  string
 	hidden  bool // left out of the main help (warden proxy)
-	define  func(fs *flag.FlagSet) func(e *env, pos []string) int
+	// instance: the command acts on one instance, chosen with -i/--instance
+	// or by the current directory (docs/phase-1c.md).
+	instance bool
+	define   func(fs *flag.FlagSet) func(e *env, pos []string) int
 }
 
 func commands() []*command {
@@ -163,55 +170,70 @@ func commands() []*command {
 			},
 		},
 		{
-			name:    "init",
-			args:    "[--json]",
-			summary: "Run the checks and, on success, pin the daemon",
-			detail:  "Create Warden's directories, run every check, and on success pin the daemon in Warden's state. Re-pinning to a different daemon asks for approval. On a terminal with no config yet, init asks for one step by step (it can create the workspace, pull the runtime image and build the reference controller image, each only after a y); otherwise it prints an example config.",
-			define:  jsonCommand(runInit),
+			name:     "init",
+			instance: true,
+			args:     "[--json]",
+			summary:  "Run the checks and, on success, pin the daemon",
+			detail:   "Create Warden's directories, run every check, and on success pin the daemon in Warden's state. Re-pinning to a different daemon asks for approval. In a directory with no instance, init sets up a new one: on a terminal it asks for its config step by step (it can create the workspace, pull the runtime image and build the reference controller image, each only after a y); otherwise it prints an example config.",
+			define:   jsonCommand(runInit),
 		},
 		{
-			name:    "check",
-			args:    "[--json]",
-			summary: "Re-run the checks, read-only",
-			detail:  "Run the same checks as init plus the daemon pin, read-only, to re-prove that the sandbox holds. Creates nothing.",
-			define:  jsonCommand(runCheck),
+			name:     "check",
+			instance: true,
+			args:     "[--json]",
+			summary:  "Re-run the checks, read-only",
+			detail:   "Run the same checks as init plus the daemon pin, read-only, to re-prove that the sandbox holds. Creates nothing.",
+			define:   jsonCommand(runCheck),
 		},
 		{
-			name:    "up",
-			summary: "Start the egress proxy and the controller (asks y/N)",
-			detail:  "Run every check, check that Claude Code is signed in (offering to sign in on a terminal), generate the compose file, show it with a diff against the last applied one, and start the proxy and the controller after approval. Then say where the sessions are, with the start session's link if Claude Code's log shows one.",
-			define:  defineUp,
+			name:     "up",
+			instance: true,
+			summary:  "Start the egress proxy and the controller (asks y/N)",
+			detail:   "Run every check, check that Claude Code is signed in (offering to sign in on a terminal), generate the compose file, show it with a diff against the last applied one, and start the proxy and the controller after approval. Then say where the sessions are, with the start session's link if Claude Code's log shows one.",
+			define:   defineUp,
 		},
 		{
-			name:    "login",
-			summary: "Sign in to Claude and answer Claude Code's first-run questions",
-			detail:  "Run every check, then, in a separate sign-in container with the controller's image, mounts and hardening: sign Claude Code in to your claude.ai account (open its link in your own browser), then start its Remote Control server once so it asks whether to trust /workspace and enable Remote Control. Answer y; when it shows a link, press Ctrl-C. Claude Code keeps the login and the answers in the agent home. Refuses while the controller runs. Needs a terminal.",
-			define:  defineLogin,
+			name:     "login",
+			instance: true,
+			summary:  "Sign in to Claude and answer Claude Code's first-run questions",
+			detail:   "Run every check, then, in a separate sign-in container with the controller's image, mounts and hardening: sign Claude Code in to your claude.ai account (open its link in your own browser), then start its Remote Control server once so it asks whether to trust /workspace and enable Remote Control. Answer y; when it shows a link, press Ctrl-C. Claude Code keeps the login and the answers in the agent home. Refuses while the controller runs. Needs a terminal.",
+			define:   defineLogin,
 		},
 		{
-			name:    "build",
-			summary: "Rebuild the controller image with the newest Claude Code (asks y/N)",
-			detail:  "Ask guided init's image questions again with the last build's runtimes as defaults, look up the newest Claude Code of controller.claude_channel, and build the reference controller image after a y, or say it is already up to date. If the image or egress.allow changes, show the new config.json with a diff and write it on y; warden up then starts the new image. Uses the pinned daemon; changes nothing else in Docker. Needs a terminal.",
-			define:  defineBuild,
+			name:     "build",
+			instance: true,
+			summary:  "Rebuild the controller image with the newest Claude Code (asks y/N)",
+			detail:   "Ask guided init's image questions again with the last build's runtimes as defaults, look up the newest Claude Code of controller.claude_channel, and build the reference controller image after a y, or say it is already up to date. If the image or egress.allow changes, show the new config.json with a diff and write it on y; warden up then starts the new image. Uses the pinned daemon; changes nothing else in Docker. Needs a terminal.",
+			define:   defineBuild,
 		},
 		{
-			name:    "down",
-			summary: "Stop and remove the proxy and the controller",
-			detail:  "Stop and remove Warden's containers and networks. The agent home and the workspace are kept.",
-			define:  defineDown,
+			name:     "down",
+			instance: true,
+			args:     "[--all]",
+			summary:  "Stop and remove the proxy and the controller",
+			detail:   "Stop and remove the instance's containers and networks. The agent home and the workspace are kept. With --all, do that for every instance, in name order: a failure for one doesn't stop the others, and any failure makes the exit code 1.",
+			define:   defineDown,
 		},
 		{
-			name:    "status",
-			args:    "[--json]",
-			summary: "Show the daemon pin, container states and Remote Control URL",
-			detail:  "Show the daemon pin, container states, images, start times and the last Remote Control URL.",
-			define:  jsonCommand(runStatus),
+			name:    "list",
+			summary: "List the instances and whether each one's controller runs",
+			detail:  "List every instance (one per workspace), its workspace, and whether its controller runs, by the container ID up recorded. Needs no instance.",
+			define:  defineList,
 		},
 		{
-			name:    "logs",
-			args:    "proxy|controller [-n N]",
-			summary: "Print the last N lines of a container's log",
-			detail:  "Print the last N lines of the proxy's or the controller's log.",
+			name:     "status",
+			instance: true,
+			args:     "[--json]",
+			summary:  "Show the daemon pin, container states and Remote Control URL",
+			detail:   "Show the daemon pin, container states, images, start times and the last Remote Control URL. Outside every instance's workspace and without -i, print what warden list prints.",
+			define:   jsonCommand(runStatus),
+		},
+		{
+			name:     "logs",
+			instance: true,
+			args:     "proxy|controller [-n N]",
+			summary:  "Print the last N lines of a container's log",
+			detail:   "Print the last N lines of the proxy's or the controller's log.",
 			define: func(fs *flag.FlagSet) func(*env, []string) int {
 				n := fs.Int("n", 100, "number of lines to print (positive)")
 				return func(e *env, pos []string) int {
@@ -230,11 +252,12 @@ func commands() []*command {
 			},
 		},
 		{
-			name:    "egress",
-			args:    "list | allow HOST... | remove HOST... | open | reset",
-			summary: "List or change the hosts the agent may reach (asks y/N)",
-			detail:  "list prints egress.allow and whether egress is open. allow adds entries (a leading dot such as .example.com also allows subdomains) and remove takes them out; the Anthropic hosts can't be removed. open lets the agent reach any public HTTPS host until warden egress reset, which also sets the list back to the Anthropic hosts alone. Each change shows the new config.json with a diff and is written on y; it takes effect at the next warden up. Changes need a terminal.",
-			define:  defineEgress,
+			name:     "egress",
+			instance: true,
+			args:     "list | allow HOST... | remove HOST... | open | reset",
+			summary:  "List or change the hosts the agent may reach (asks y/N)",
+			detail:   "list prints egress.allow and whether egress is open. allow adds entries (a leading dot such as .example.com also allows subdomains) and remove takes them out; the Anthropic hosts can't be removed. open lets the agent reach any public HTTPS host until warden egress reset, which also sets the list back to the Anthropic hosts alone. Each change shows the new config.json with a diff and is written on y; it takes effect at the next warden up. Changes need a terminal.",
+			define:   defineEgress,
 		},
 		{
 			name:    "proxy",
@@ -289,7 +312,7 @@ func run(e *env, args []string) int {
 	fs := flag.NewFlagSet("warden "+c.name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // we print errors and usage ourselves
 	fs.Usage = func() {}
-	runFn := c.define(fs)
+	runFn := defineFlags(c, fs, &e.instanceFlag)
 
 	pos, err := parseInterspersed(fs, args[2:])
 	if errors.Is(err, flag.ErrHelp) {
@@ -304,6 +327,18 @@ func run(e *env, args []string) int {
 		return ExitFail
 	}
 	return runFn(e, pos)
+}
+
+// defineFlags registers c's flags on fs, and -i/--instance into inst for a
+// command that acts on an instance.
+func defineFlags(c *command, fs *flag.FlagSet, inst *string) func(*env, []string) int {
+	runFn := c.define(fs)
+	if c.instance {
+		const usage = "the instance to act on (default: the one whose workspace holds the current directory)"
+		fs.StringVar(inst, "instance", "", usage)
+		fs.StringVar(inst, "i", "", "short for --instance")
+	}
+	return runFn
 }
 
 // parseInterspersed parses flags that may appear before or after positional
@@ -328,7 +363,8 @@ func usageError(e *env, name, msg string) int {
 	fmt.Fprintf(e.stderr, "warden %s: %s\n", name, msg)
 	c := findCommand(name)
 	fs := flag.NewFlagSet("warden "+c.name, flag.ContinueOnError)
-	c.define(fs)
+	var ignored string
+	defineFlags(c, fs, &ignored)
 	printCommandUsage(e.stderr, c, fs)
 	return ExitUsage
 }

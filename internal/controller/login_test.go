@@ -55,8 +55,8 @@ func TestLoginProject(t *testing.T) {
 	}
 	l, c := f.Services[LoginService], w.Services["controller"]
 	// Its own names: nothing collides with up's project.
-	if f.Name != "warden-login" || l.ContainerName != "warden-login" || f.Services["proxy"].ContainerName != "warden-login-proxy" ||
-		f.Networks["sandbox"].Name != "warden-login-sandbox" || !f.Networks["sandbox"].Internal || f.Networks["egress"].Name != "warden-login-egress" {
+	if f.Name != "warden-app-login" || l.ContainerName != "warden-app-login" || f.Services["proxy"].ContainerName != "warden-app-login-proxy" ||
+		f.Networks["sandbox"].Name != "warden-app-login-sandbox" || !f.Networks["sandbox"].Internal || f.Networks["egress"].Name != "warden-app-login-egress" {
 		t.Errorf("names: %+v", f)
 	}
 	// The controller's image, mounts and hardening; the environment points at
@@ -66,11 +66,11 @@ func TestLoginProject(t *testing.T) {
 		t.Errorf("login service differs from the controller:\n%+v\n%+v", l, c)
 	}
 	for k, v := range l.Environment {
-		if want := strings.ReplaceAll(c.Environment[k], ProxyName, LoginProxyName); v != want {
+		if want := strings.ReplaceAll(c.Environment[k], "warden-app-proxy", "warden-app-login-proxy"); v != want {
 			t.Errorf("env %s=%q, want %q", k, v, want)
 		}
 	}
-	if len(l.Environment) != len(c.Environment) || !strings.Contains(l.Environment["HTTPS_PROXY"], "warden-login-proxy") {
+	if len(l.Environment) != len(c.Environment) || !strings.Contains(l.Environment["HTTPS_PROXY"], "warden-app-login-proxy") {
 		t.Errorf("env %v", l.Environment)
 	}
 	// The default command only checks; the terminal is on the login service

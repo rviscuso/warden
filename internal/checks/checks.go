@@ -25,6 +25,7 @@ import (
 	"github.com/rviscuso/warden/internal/config"
 	"github.com/rviscuso/warden/internal/controller"
 	"github.com/rviscuso/warden/internal/docker"
+	"github.com/rviscuso/warden/internal/instance"
 	"github.com/rviscuso/warden/internal/mounts"
 	"github.com/rviscuso/warden/internal/paths"
 	"github.com/rviscuso/warden/internal/refimage"
@@ -121,7 +122,10 @@ type run struct {
 	rep    *Report
 	status map[string]Status
 
-	imageID   string // controller.image resolved, once it passed
+	imageID   string              // controller.image resolved, once it passed
+	instances []instance.Instance // every instance's config, read once
+	listErr   error
+	listed    bool
 	runner    docker.Runner
 	runnerErr error
 	info      *dockerInfo
@@ -137,6 +141,7 @@ func Run(env Env) *Report {
 	r.configValid()
 	r.workspaceValid()
 	r.workspaceGit()
+	r.workspaceUnique()
 	r.notRoot()
 	r.hostOS()
 	r.cgroup2()
@@ -286,6 +291,105 @@ func (r *run) workspaceGit() {
 	default:
 		r.pass(id, title, p)
 	}
+}
+
+// list returns every instance's config, read once per run.
+func (r *run) list() ([]instance.Instance, error) {
+	if !r.listed {
+		r.instances, r.listErr = instance.List(r.env.Dirs, r.env.UID)
+		r.listed = true
+	}
+	return r.instances, r.listErr
+}
+
+// workspaceUnique requires no other instance's workspace to be this one,
+// inside it, or to contain it (docs/phase-1c.md): one agent could
+// otherwise write the other's workspace. Another instance whose config
+// doesn't load fails it too: its workspace can't be proven apart.
+func (r *run) workspaceUnique() {
+	const id, title = "workspace.unique", "no other instance's workspace overlaps this one"
+	if !r.need(id, title, "workspace.valid") {
+		return
+	}
+	list, err := r.list()
+	if err != nil {
+		r.fail(id, title, oneLine(err), "")
+		return
+	}
+	var found []string
+	var fix string
+	for _, in := range instance.Conflicts(list, r.env.Dirs.Instance, r.rep.Workspace) {
+		if in.Err != nil {
+			found = append(found, fmt.Sprintf("instance %s's config %s doesn't load: %s", in.Name, in.File, oneLine(in.Err)))
+			fix = "fix " + paths.ShellQuote(in.File) + ", or move it out of " + paths.ShellQuote(r.env.Dirs.InstancesConfigDir())
+			continue
+		}
+		found = append(found, fmt.Sprintf("instance %s's workspace is %s", in.Name, in.Workspace))
+		if fix == "" {
+			fix = "one instance per workspace: point controller.workspace at a folder no other instance's workspace is, contains or is inside"
+		}
+	}
+	if len(found) > 0 {
+		r.fail(id, title, strings.Join(found, "; "), fix)
+		return
+	}
+	r.pass(id, title, fmt.Sprintf("%d other instance(s)", countOthers(list, r.env.Dirs.Instance)))
+}
+
+func countOthers(list []instance.Instance, self string) int {
+	n := 0
+	for _, in := range list {
+		if in.Name != self {
+			n++
+		}
+	}
+	return n
+}
+
+// running is one instance's recorded, running containers.
+type running struct {
+	inst      string
+	workspace string // resolved; "" if its config doesn't load
+	names     controller.Names
+	rec       *state.Controller
+}
+
+// runningInstances returns every instance with a running controller record:
+// this one (its workspace the one workspace.valid resolved) and the
+// others. A record that can't be read is an error (fail closed).
+func (r *run) runningInstances() ([]running, error) {
+	list, err := r.list()
+	if err != nil {
+		return nil, err
+	}
+	self := r.env.Dirs.Instance
+	if !slices.ContainsFunc(list, func(in instance.Instance) bool { return in.Name == self }) {
+		list = append(list, instance.Instance{Name: self}) // init of a new instance: no config yet
+	}
+	var out []running
+	for _, in := range list {
+		names, err := controller.NamesFor(in.Name)
+		if err != nil {
+			return nil, err
+		}
+		file := r.env.Dirs.WithInstance(in.Name).ControllerFile()
+		rec, err := state.LoadController(file)
+		if err != nil {
+			return nil, err
+		}
+		if !rec.Running() {
+			continue
+		}
+		ws := in.Workspace
+		if in.Err != nil {
+			ws = ""
+		}
+		if in.Name == self {
+			ws = r.rep.Workspace
+		}
+		out = append(out, running{inst: in.Name, workspace: ws, names: names, rec: rec})
+	}
+	return out, nil
 }
 
 // ---- host ----
@@ -682,8 +786,8 @@ func (r *run) daemonPin() {
 
 // hostPorts checks that every declared host port is free on 127.0.0.1:
 // Warden listens on it and closes. A port that's taken passes only if
-// Warden's own running proxy, by the container ID up recorded, publishes it
-// there.
+// this instance's own running proxy, by the container ID up recorded,
+// publishes it there; another instance's fails, naming it.
 // egressOpen warns while egress.allow_all is set: the next up starts the
 // proxy without the allowlist check (docs/phase-1b.md, "Open egress").
 func (r *run) egressOpen() {
@@ -713,7 +817,8 @@ func (r *run) hostPorts() {
 		r.fail(id, title, "cannot test the ports: no listener", "")
 		return
 	}
-	var own map[int]bool
+	var pub map[int]string
+	self := r.env.Dirs.Instance
 	var free, held, busy []string
 	for _, p := range ports {
 		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(p.HostPort))
@@ -723,15 +828,19 @@ func (r *run) hostPorts() {
 			free = append(free, addr)
 			continue
 		}
-		if own == nil {
-			var oerr error
-			if own, oerr = r.ownPublished(); oerr != nil {
-				r.fail(id, title, addr+" is in use, and Warden's own proxy can't be checked: "+oneLine(oerr), "")
+		if pub == nil {
+			var perr error
+			if pub, perr = r.published(); perr != nil {
+				r.fail(id, title, addr+" is in use, and Warden's own proxies can't be checked: "+oneLine(perr), "")
 				return
 			}
 		}
-		if own[p.HostPort] {
+		switch owner := pub[p.HostPort]; {
+		case owner == self:
 			held = append(held, addr)
+			continue
+		case owner != "":
+			busy = append(busy, addr+" (published by instance "+owner+"'s proxy: a host port can be published by one instance only)")
 			continue
 		}
 		busy = append(busy, addr+" ("+oneLine(err)+")")
@@ -754,25 +863,34 @@ func (r *run) hostPorts() {
 	r.pass(id, title, detail)
 }
 
-// ownPublished returns the host ports Warden's running proxy (by the
-// container ID up recorded) publishes on 127.0.0.1. No running record:
-// none.
-func (r *run) ownPublished() (map[int]bool, error) {
-	out := map[int]bool{}
-	st, err := state.Load(r.env.Dirs.StateFile())
-	if errors.Is(err, fs.ErrNotExist) {
-		return out, nil
-	}
+// published returns the host ports each instance's running proxy (by the
+// container ID up recorded) publishes on 127.0.0.1, with the instance's
+// name. No running record: none.
+func (r *run) published() (map[int]string, error) {
+	out := map[int]string{}
+	rs, err := r.runningInstances()
 	if err != nil {
 		return nil, err
 	}
-	if !st.Controller.Running() {
-		return out, nil
+	for _, ri := range rs {
+		if s := r.status["daemon.reachable"]; s != Pass {
+			return nil, errors.New("the daemon isn't reachable")
+		}
+		ports, err := r.proxyPorts(ri.rec.ProxyID)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range ports {
+			out[n] = ri.inst
+		}
 	}
-	if s := r.status["daemon.reachable"]; s != Pass {
-		return nil, errors.New("the daemon isn't reachable")
-	}
-	b, err := r.docker("inspect", "--type", "container", "--format", "{{json .NetworkSettings.Ports}}", st.Controller.ProxyID)
+	return out, nil
+}
+
+// proxyPorts returns the host ports a container publishes on 127.0.0.1.
+func (r *run) proxyPorts(id string) ([]int, error) {
+	var out []int
+	b, err := r.docker("inspect", "--type", "container", "--format", "{{json .NetworkSettings.Ports}}", id)
 	if err != nil {
 		return nil, err
 	}
@@ -786,7 +904,7 @@ func (r *run) ownPublished() (map[int]bool, error) {
 	for _, bs := range bindings {
 		for _, bd := range bs {
 			if n, err := strconv.Atoi(bd.HostPort); err == nil && bd.HostIP == "127.0.0.1" {
-				out[n] = true
+				out = append(out, n)
 			}
 		}
 	}
@@ -886,8 +1004,8 @@ func (r *run) sharedMounts() {
 		name := strings.TrimPrefix(c.Name, "/")
 		for _, m := range c.Mounts {
 			if role, ok := own[c.ID]; ok && r.ownMount(role, m.Type, m.Source, m.Destination) {
-				if !slices.Contains(ownSeen, role) {
-					ownSeen = append(ownSeen, role)
+				if !slices.Contains(ownSeen, role.name) {
+					ownSeen = append(ownSeen, role.name)
 				}
 				continue
 			}
@@ -938,33 +1056,47 @@ func (r *run) sharedMounts() {
 	r.pass(id, title, detail)
 }
 
-// ownContainers maps the container IDs up recorded to their roles. No
-// state, or no running record, means nothing is Warden's.
-func (r *run) ownContainers() map[string]string {
-	st, err := state.Load(r.env.Dirs.StateFile())
-	if err != nil || !st.Controller.Running() {
+// ownRole is what one of Warden's own containers is: an instance's proxy or
+// controller.
+type ownRole struct {
+	name       string // its container name
+	inst       string
+	workspace  string // the instance's resolved workspace; "" if unknown
+	controller bool
+}
+
+// ownContainers maps the container IDs up recorded, for every instance
+// with a running record, to their roles. A record that can't be read means
+// nothing is Warden's: every mount is then judged like any container's
+// (fail closed).
+func (r *run) ownContainers() map[string]ownRole {
+	rs, err := r.runningInstances()
+	if err != nil {
 		return nil
 	}
-	return map[string]string{st.Controller.ProxyID: controller.ProxyName, st.Controller.ControllerID: controller.ControllerName}
+	out := map[string]ownRole{}
+	for _, ri := range rs {
+		out[ri.rec.ProxyID] = ownRole{name: ri.names.Proxy, inst: ri.inst, workspace: ri.workspace}
+		out[ri.rec.ControllerID] = ownRole{name: ri.names.Controller, inst: ri.inst, workspace: ri.workspace, controller: true}
+	}
+	return out
 }
 
 var binCopy = regexp.MustCompile(`^warden-[0-9a-f]{64}$`)
 
 // ownMount reports whether a mount is exactly one Warden gives the
-// container with that role.
-func (r *run) ownMount(role, typ, src, dst string) bool {
+// container with that role: a controller its own instance's workspace and
+// agent home, a proxy a verified binary copy.
+func (r *run) ownMount(role ownRole, typ, src, dst string) bool {
 	if typ != "bind" {
 		return false
 	}
-	switch role {
-	case controller.ControllerName:
-		home, err := r.env.Dirs.AgentHome(controller.AgentName)
-		return (src == r.rep.Workspace && dst == controller.WorkspaceTarget) ||
+	if role.controller {
+		home, err := r.env.Dirs.AgentHome(role.inst)
+		return (role.workspace != "" && src == role.workspace && dst == controller.WorkspaceTarget) ||
 			(err == nil && src == home && dst == controller.HomeTarget)
-	case controller.ProxyName:
-		return dst == controller.BinaryTarget && filepath.Dir(src) == r.env.Dirs.BinDir() && binCopy.MatchString(filepath.Base(src))
 	}
-	return false
+	return dst == controller.BinaryTarget && filepath.Dir(src) == r.env.Dirs.BinDir() && binCopy.MatchString(filepath.Base(src))
 }
 
 func short(id string) string {
@@ -1004,7 +1136,7 @@ func (r *run) claudeVersion() {
 		r.pass(id, title, "not checked: controller.image did not pass")
 		return
 	}
-	rec, err := refimage.LoadRecord(r.env.Dirs.State)
+	rec, err := refimage.LoadRecord(r.env.Dirs.InstanceStateDir())
 	if err != nil {
 		r.warn(id, title, "not checked: "+oneLine(err), "")
 		return

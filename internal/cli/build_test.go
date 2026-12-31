@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +20,7 @@ func buildHost(t *testing.T, version, channel string) *host {
 	if r := h.run("init"); r.code != ExitOK {
 		t.Fatalf("init: %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
-	refimage.SaveRecord(h.stateDir(), refimage.Record{ImageID: zeroImage, DockerfileSHA256: images.DockerfileSHA256(), ClaudeVersion: version, ClaudeChannel: channel, Runtimes: []string{}, BuiltAt: h.now})
+	refimage.SaveRecord(h.instStateDir(), refimage.Record{ImageID: zeroImage, DockerfileSHA256: images.DockerfileSHA256(), ClaudeVersion: version, ClaudeChannel: channel, Runtimes: []string{}, BuiltAt: h.now})
 	h.lookups, h.fake.Calls = nil, nil
 	return h
 }
@@ -66,7 +65,7 @@ func TestBuildNewerWritesOnYes(t *testing.T) {
 	if h.readConfig().Controller.Image != built {
 		t.Fatal("config not written")
 	}
-	if rec, _ := refimage.LoadRecord(h.stateDir()); rec == nil || rec.ImageID != built || rec.ClaudeVersion != "2.1.352" {
+	if rec, _ := refimage.LoadRecord(h.instStateDir()); rec == nil || rec.ImageID != built || rec.ClaudeVersion != "2.1.352" {
 		t.Fatalf("record %+v", rec)
 	}
 	// Nothing else in Docker: no compose, no container.
@@ -89,7 +88,7 @@ func TestBuildDeclinedWritesNothing(t *testing.T) {
 	if r.code != ExitFail || !strings.Contains(r.stderr, "warden build: nothing written; config.json is unchanged") || h.configBytes() != before {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
-	if rec, _ := refimage.LoadRecord(h.stateDir()); rec == nil || rec.ImageID != built {
+	if rec, _ := refimage.LoadRecord(h.instStateDir()); rec == nil || rec.ImageID != built {
 		t.Fatalf("record %+v", rec)
 	}
 	h.answers(slices.Concat(keep, []string{"y"})...)
@@ -134,7 +133,7 @@ func TestBuildAddsRuntimeAndRegistry(t *testing.T) {
 // The configured channel is the one looked up and recorded.
 func TestBuildUsesTheConfiguredChannel(t *testing.T) {
 	h := buildHost(t, "2.1.352", "stable")
-	file := filepath.Join(h.configDir(), "config.json")
+	file := h.configFile()
 	cfg := strings.Replace(h.configBytes(), `"claude_channel": "stable"`, `"claude_channel": "latest"`, 1)
 	os.WriteFile(file, []byte(cfg), 0o600)
 	h.claude = "2.1.358"
@@ -145,7 +144,7 @@ func TestBuildUsesTheConfiguredChannel(t *testing.T) {
 	if r.code != ExitOK || !slices.Equal(h.lookups, []string{"latest"}) || !strings.Contains(r.stderr, "Claude Code 2.1.358 (latest) on ") {
 		t.Fatalf("exit %d, lookups %v\n%s", r.code, h.lookups, r.stderr)
 	}
-	if rec, _ := refimage.LoadRecord(h.stateDir()); rec == nil || rec.ClaudeChannel != "latest" || rec.ClaudeVersion != "2.1.358" {
+	if rec, _ := refimage.LoadRecord(h.instStateDir()); rec == nil || rec.ClaudeChannel != "latest" || rec.ClaudeVersion != "2.1.358" {
 		t.Fatalf("record %+v", rec)
 	}
 	if c := h.readConfig(); c.Controller.Channel() != "latest" || c.Controller.Image != built {
