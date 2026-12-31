@@ -38,6 +38,21 @@ func (c Controller) Sessions() int {
 	return *c.MaxSessions
 }
 
+// Claude Code release channels (docs/phase-1.md, controller.claude_channel).
+const (
+	ChannelStable  = "stable"
+	ChannelLatest  = "latest"
+	DefaultChannel = ChannelStable
+)
+
+// Channel is controller.claude_channel, or DefaultChannel when it is unset.
+func (c Controller) Channel() string {
+	if c.ClaudeChannel == nil {
+		return DefaultChannel
+	}
+	return *c.ClaudeChannel
+}
+
 // Resource bounds (docs/phase-1.md).
 const (
 	MinMemoryMB = 256
@@ -85,9 +100,12 @@ type Controller struct {
 	// MaxSessions is how many Claude Code sessions run at once, the start
 	// session included. nil means DefaultSessions; an explicit value must be
 	// in range (0 is refused, not taken as the default).
-	MaxSessions *int      `json:"max_sessions,omitempty"`
-	Resources   Resources `json:"resources"`
-	Ports       []Port    `json:"ports,omitempty"`
+	MaxSessions *int `json:"max_sessions,omitempty"`
+	// ClaudeChannel is which Claude Code release a reference build installs:
+	// "stable" or "latest". nil means DefaultChannel; any other value, "" too, is refused.
+	ClaudeChannel *string   `json:"claude_channel,omitempty"`
+	Resources     Resources `json:"resources"`
+	Ports         []Port    `json:"ports,omitempty"`
 }
 
 // Port is one declared controller port (docs/phase-1b.md, "Declared
@@ -194,6 +212,9 @@ func (c *Config) Validate() error {
 	add("controller.remote_control_name", ValidateRemoteControlName(c.Controller.RemoteControlName))
 	if n := c.Controller.MaxSessions; n != nil && (*n < MinSessions || *n > MaxSessions) {
 		add("controller.max_sessions", fmt.Errorf("must be between %d and %d, got %d", MinSessions, MaxSessions, *n))
+	}
+	if ch := c.Controller.ClaudeChannel; ch != nil && *ch != ChannelStable && *ch != ChannelLatest {
+		add("controller.claude_channel", fmt.Errorf("must be %q or %q, got %q", ChannelStable, ChannelLatest, *ch))
 	}
 
 	r := c.Controller.Resources

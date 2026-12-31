@@ -267,6 +267,7 @@ const exampleConfig = `{
     "workspace": "/path/to/your/repo",
     "remote_control_name": "warden",
     "max_sessions": 2,
+    "claude_channel": "stable",
     "resources": { "memory_mb": 1536, "cpus": 1.5, "pids": 512 }
   }
 }
@@ -281,6 +282,7 @@ const exampleExplanation = `An example config is printed on stdout. Fields:
   controller.workspace     absolute path of the repository the agent may change
   controller.remote_control_name   the Remote Control server's name in the Claude app
   controller.max_sessions  Claude Code sessions at once, 1-8 (optional; default 2)
+  controller.claude_channel   the Claude Code release a build installs: stable or latest (optional; default stable)
   controller.resources     memory_mb 256-65536, cpus 0.25-64, pids 64-32768`
 
 // terminal reports whether stdin is a terminal.
