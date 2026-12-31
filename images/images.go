@@ -34,22 +34,24 @@ func DockerfileSHA256() string {
 }
 
 // Reference describes what the reference controller image contains, for
-// the one line shown before a build.
+// the one line shown before a build. The Claude Code version isn't in the
+// Dockerfile: the caller sets it from the lookup (claudever).
 type Reference struct {
-	ClaudeVersion string   // e.g. 2.1.309
+	ClaudeVersion string   // e.g. 2.1.352, set by the caller
+	ClaudeChannel string   // stable or latest, set by the caller
 	Base          string   // the FROM reference, pinned by digest
-	Packages      []string // Debian packages installed
+	Packages      []string // Debian packages installed in the base stage
 }
 
 var (
 	baseFrom     = regexp.MustCompile(`^(\S+@sha256:[0-9a-f]{64}) AS base$`)
-	claudeURL    = regexp.MustCompile(`https://downloads\.claude\.ai/claude-code-releases/(\d+\.\d+\.\d+)/linux-(?:x64|arm64)/claude`)
+	stageName    = regexp.MustCompile(` AS ([a-z0-9-]+)$`)
 	aptInstall   = regexp.MustCompile(`apt-get install -y --no-install-recommends ((?:[a-z0-9][a-z0-9.+-]* )+)&&`)
 	instructionW = regexp.MustCompile(`^[A-Za-z]+$`)
 )
 
-// Describe reads the Claude Code version, the base image and the packages
-// from a Dockerfile shaped like the reference one. Anything missing or
+// Describe reads the base image and the base stage's packages from a
+// Dockerfile shaped like the reference one. Anything missing or
 // inconsistent is an error: the line shown before a build is never a guess.
 func Describe(dockerfile []byte) (Reference, error) {
 	ins, err := parse(string(dockerfile))
@@ -57,25 +59,24 @@ func Describe(dockerfile []byte) (Reference, error) {
 		return Reference{}, err
 	}
 	var ref Reference
-	versions := map[string]bool{}
+	stage := ""
 	for _, in := range ins {
 		switch in.cmd {
 		case "FROM":
+			stage = ""
+			if m := stageName.FindStringSubmatch(in.args); m != nil {
+				stage = m[1]
+			}
 			if m := baseFrom.FindStringSubmatch(in.args); m != nil {
 				if ref.Base != "" {
 					return Reference{}, fmt.Errorf("line %d: a second base stage", in.line)
 				}
 				ref.Base = m[1]
 			}
-		case "ADD":
-			for _, m := range claudeURL.FindAllStringSubmatch(in.args, -1) {
-				versions[m[1]] = true
-				ref.ClaudeVersion = m[1]
-			}
 		case "RUN":
-			if m := aptInstall.FindStringSubmatch(in.args); m != nil {
+			if m := aptInstall.FindStringSubmatch(in.args); m != nil && stage == "base" {
 				if ref.Packages != nil {
-					return Reference{}, fmt.Errorf("line %d: a second apt-get install", in.line)
+					return Reference{}, fmt.Errorf("line %d: a second apt-get install in the base stage", in.line)
 				}
 				ref.Packages = strings.Fields(m[1])
 			}
@@ -84,17 +85,15 @@ func Describe(dockerfile []byte) (Reference, error) {
 	switch {
 	case ref.Base == "":
 		return Reference{}, fmt.Errorf("no base stage pinned by digest")
-	case len(versions) != 1:
-		return Reference{}, fmt.Errorf("want exactly one Claude Code version, found %d", len(versions))
 	case len(ref.Packages) == 0:
-		return Reference{}, fmt.Errorf("no apt-get install line")
+		return Reference{}, fmt.Errorf("no apt-get install line in the base stage")
 	}
 	return ref, nil
 }
 
 // String is the one line shown before a build.
 func (r Reference) String() string {
-	return fmt.Sprintf("Claude Code %s on %s, with %s", r.ClaudeVersion, r.Base, strings.Join(r.Packages, " "))
+	return fmt.Sprintf("Claude Code %s (%s) on %s, with %s", r.ClaudeVersion, r.ClaudeChannel, r.Base, strings.Join(r.Packages, " "))
 }
 
 // instruction is one Dockerfile instruction, continuation lines joined.

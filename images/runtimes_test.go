@@ -221,8 +221,14 @@ func TestRuntimeSelections(t *testing.T) {
 		if last[0].cmd != "FROM" || last[0].args != base || last[1].cmd != "USER" || last[1].args != "65534:65534" {
 			t.Errorf("%v: final stage %+v, want FROM %s and USER 65534:65534", names, last, base)
 		}
+		// The reference part has the one COPY (the verified Claude Code);
+		// the runtimes add none.
+		copies := 0
 		for _, in := range ins {
-			if in.cmd == "ENTRYPOINT" || in.cmd == "CMD" || in.cmd == "COPY" {
+			if in.cmd == "COPY" {
+				copies++
+			}
+			if in.cmd == "ENTRYPOINT" || in.cmd == "CMD" || in.cmd == "COPY" && copies > 1 {
 				t.Errorf("%v: line %d: %s", names, in.line, in.cmd)
 			}
 		}
