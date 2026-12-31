@@ -157,7 +157,7 @@ Order:
    - **The build**: the Dockerfile compiled into the binary (`go:embed` of
      `images/controller/Dockerfile` in package `images`; the contract test still covers that file)
      is written to a fresh `<state>/build/<random>/context/` (directories 0700) holding nothing else.
-     `docker buildx build --progress=plain --iidfile <state>/build/<random>/iid <context>`, 20 minutes,
+     `docker buildx build --progress=plain --build-arg CLAUDE_VERSION=<version> --iidfile <state>/build/<random>/iid <context>`, 20 minutes,
      with the build's own empty Docker config, `<state>/build/<random>/docker-config` (0700), so
      buildx uses its default builder on the pinned daemon. buildx writes its own state there
      (`buildx/`, `.token_seed`); a separate directory keeps the shared `<state>/docker-config` empty,
@@ -617,7 +617,7 @@ shown in check details and recorded in state; only the engine version can warn.
 |---|---|---|
 | daemon.reachable | The configured socket answers | fail |
 | controller.image | On `check`/`up` (phase 1b): `controller.image` is local and passes the controller image contract, the same check the guided `init` runs. Not on `init`, whose example config holds a placeholder image | fail |
-| controller.claude-version | On `check`/`up` (an update notice, decided in review): when `controller.image` is the recorded reference build, its Claude Code version equals the configured channel's current one, from the lookup in "Reference controller image". Passes with "Claude Code <version> (<channel>), up to date", or "not Warden's reference build; not checked" for any other image. Never fails: it says nothing about the sandbox | warn: "Claude Code <new> (<channel>) is available; the image has <old>", with the fix: run `warden build`, then `warden up`. Also warn, with the error, when the lookup fails |
+| controller.claude-version | On `check`/`up` (an update notice, decided in review): when `controller.image` is the recorded reference build, its Claude Code version equals the configured channel's current one, from the lookup in "Reference controller image". Passes with "Claude Code <version> (<channel>), up to date", or "not Warden's reference build; not checked" for any other image. Never fails: it says nothing about the sandbox | warn: "Claude Code <new> (<channel>) is available; the image has <old>", with the fix: run `warden build`, then `warden up`. Also warn when the build is from another channel than `claude_channel` (same fix), and, with the error, when the lookup fails |
 | daemon.mode | `SecurityOptions` has no `name=rootless` and no `name=userns` | fail: "not supported in v1" |
 | daemon.cgroup | `CgroupVersion` is `2` | fail |
 | daemon.seccomp | `SecurityOptions` has `name=seccomp` | fail |
