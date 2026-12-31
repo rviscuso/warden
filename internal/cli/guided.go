@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rviscuso/warden/images"
+	"github.com/rviscuso/warden/internal/claudever"
 	"github.com/rviscuso/warden/internal/config"
 	"github.com/rviscuso/warden/internal/controller"
 	"github.com/rviscuso/warden/internal/docker"
@@ -75,6 +76,9 @@ type guide struct {
 	ctx  context.Context
 	r    docker.Runner
 	exe  string // the running warden binary: no workspace may contain it
+
+	channel string // the Claude Code channel a build installs
+	rebuild bool   // warden build, not init
 }
 
 // runGuided asks for the config, writes it on "y", and returns ok. It
@@ -94,7 +98,7 @@ func runGuided(e *env, dirs paths.Dirs, home string) bool {
 		fmt.Fprintf(e.stderr, "warden init: cannot find the running warden binary: %v\n", err)
 		return false
 	}
-	g := &guide{e: e, in: in, dirs: dirs, home: home, cwd: cwd, ctx: context.Background(), exe: exe}
+	g := &guide{e: e, in: in, dirs: dirs, home: home, cwd: cwd, ctx: context.Background(), exe: exe, channel: config.DefaultChannel}
 	if err := g.run(); err != nil {
 		if errors.Is(err, errNoInput) {
 			fmt.Fprintln(e.stderr, "\nwarden init: no input; nothing written")
@@ -535,7 +539,12 @@ func (g *guide) runtimeImage() error {
 // the runtimes asked for first, and allow with the package registries the
 // user accepted added. There is no image question: a user who wants
 // another image edits controller.image afterwards. A missing buildx, a
-// declined build or a failed one ends init with nothing written.
+// failed version lookup with nothing to reuse, a declined build or a failed
+// one ends init with nothing written.
+//
+// A build is reused when it has the runtimes chosen and the channel's
+// current Claude Code. If the lookup fails, a build that matches otherwise
+// is reused with a warning: freshness isn't a security check.
 func (g *guide) controllerImage(allow []string) (string, []string, error) {
 	rec, err := refimage.Reusable(g.ctx, g.r, g.dirs.State, g.e.goarch)
 	if rec == nil && err != nil {
@@ -553,34 +562,75 @@ func (g *guide) controllerImage(allow []string) (string, []string, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if rec != nil && slices.Equal(rec.Runtimes, runtimes) {
-		g.say("  ✓ controller image %s (reference build of %s, runtimes: %s)", rec.ImageID, rec.BuiltAt.UTC().Format(time.DateOnly), runtimeNames(rec.Runtimes))
-		return rec.ImageID, allow, nil
+	current, lookupErr := g.latest()
+	if rec != nil && slices.Equal(rec.Runtimes, runtimes) && rec.ClaudeChannel == g.channel {
+		switch {
+		case lookupErr != nil:
+			g.say("  ! couldn't check for a newer Claude Code: %v", lookupErr)
+			return g.reuse(rec), allow, nil
+		case rec.ClaudeVersion == current:
+			return g.reuse(rec), allow, nil
+		}
+		g.say("  The last build has Claude Code %s; %s is now %s.", rec.ClaudeVersion, g.channel, current)
 	}
-	id, err := g.build(runtimes)
+	if lookupErr != nil {
+		return "", nil, g.again("couldn't look up the newest Claude Code (%s): %v", g.channel, lookupErr)
+	}
+	id, err := g.build(runtimes, current)
 	if err != nil {
 		return "", nil, err
 	}
 	return id, allow, nil
 }
 
-// errRunInitAgain ends a guided init whose build didn't happen.
-func errRunInitAgain(format string, a ...any) error {
-	return fmt.Errorf(format+"; nothing written. Run warden init again", a...)
+// latest looks up the channel's newest Claude Code version.
+func (g *guide) latest() (string, error) {
+	if g.e.claudeLatest == nil {
+		return "", errors.New("no lookup")
+	}
+	v, err := g.e.claudeLatest(g.ctx, g.channel)
+	if err == nil && !claudever.Valid(v) {
+		err = fmt.Errorf("%q is not a Claude Code version", v)
+	}
+	return v, err
 }
 
-// build builds the reference image with these runtimes on "y" and records
-// it. Anything else is an error: init then writes nothing.
-func (g *guide) build(runtimes []string) (string, error) {
+// reuse says which build is reused and returns its ID.
+func (g *guide) reuse(rec *refimage.Record) string {
+	prefix := ""
+	if g.rebuild {
+		prefix = "already up to date: "
+	}
+	g.say("  ✓ %scontroller image %s (reference build of %s, Claude Code %s, runtimes: %s)", prefix, rec.ImageID, rec.BuiltAt.UTC().Format(time.DateOnly), rec.ClaudeVersion, runtimeNames(rec.Runtimes))
+	return rec.ImageID
+}
+
+// again ends a guided init or warden build whose build didn't happen.
+func (g *guide) again(format string, a ...any) error {
+	cmd := "warden init"
+	if g.rebuild {
+		cmd = "warden build"
+	}
+	return fmt.Errorf(format+"; nothing written. Run "+cmd+" again", a...)
+}
+
+// build builds the reference image with these runtimes and this Claude
+// Code version on "y" and records it. Anything else is an error: init then
+// writes nothing.
+func (g *guide) build(runtimes []string, claudeVersion string) (string, error) {
 	ref, err := images.Describe(images.ControllerDockerfile)
 	if err != nil {
 		return "", fmt.Errorf("the embedded Dockerfile: %w", err)
 	}
+	ref.ClaudeVersion, ref.ClaudeChannel = claudeVersion, g.channel
 	b, err := refimage.Prepare(g.dirs.State, g.e.getuid(), g.e.rand)
 	if err != nil {
 		return "", err
 	}
 	defer b.Remove()
+	if err := b.SetClaudeVersion(claudeVersion); err != nil {
+		return "", err
+	}
 	// Every buildx call uses the build's own Docker config, removed with it.
 	br, err := b.Runner(g.r, g.e.getuid())
 	if err != nil {
@@ -610,7 +660,7 @@ func (g *guide) build(runtimes []string) (string, error) {
 		return "", err
 	}
 	if !ok {
-		return "", errRunInitAgain("the controller image wasn't built")
+		return "", g.again("the controller image wasn't built")
 	}
 	s, ok := br.(docker.Streamer)
 	if !ok {
@@ -619,26 +669,27 @@ func (g *guide) build(runtimes []string) (string, error) {
 	g.say("  building… (a few minutes; output follows)")
 	id, err := b.Run(g.ctx, s, g.e.stderr)
 	if err != nil {
-		return "", errRunInitAgain("%v", err)
+		return "", g.again("%v", err)
 	}
 	got, err := refimage.Check(g.ctx, g.r, id, g.e.goarch)
 	if err != nil || got != id {
-		return "", errRunInitAgain("the built image %s %v", id, err)
+		return "", g.again("the built image %s %v", id, err)
 	}
-	if err := refimage.SaveRecord(g.dirs.State, refimage.Record{ImageID: id, DockerfileSHA256: sum, Runtimes: runtimes, BuiltAt: g.e.now().UTC()}); err != nil {
+	rec := refimage.Record{ImageID: id, DockerfileSHA256: sum, ClaudeVersion: claudeVersion, ClaudeChannel: g.channel, Runtimes: runtimes, BuiltAt: g.e.now().UTC()}
+	if err := refimage.SaveRecord(g.dirs.State, rec); err != nil {
 		return "", err
 	}
 	g.say("  ✓ built %s", id)
-	g.tag(id, sum)
+	g.tag(rec)
 	return id, nil
 }
 
-// tag names a recorded build warden-controller:<first 12 hex of its
-// Dockerfile's sha256>, for people reading docker images. Warden never reads
-// the tag (anyone with Docker access can move one), so a failure is one
-// warning line and changes nothing else.
-func (g *guide) tag(id, sum string) {
-	name := "warden-controller:" + sum[:12]
+// tag names a recorded build warden-controller:<claude_version>-<first 12
+// hex of its Dockerfile's sha256>, for people reading docker images.
+// Warden never reads the tag (anyone with Docker access can move one), so
+// a failure is one warning line and changes nothing else.
+func (g *guide) tag(rec refimage.Record) {
+	id, name := rec.ImageID, refimage.TagName(rec)
 	ctx, cancel := context.WithTimeout(g.ctx, refimage.InspectTimeout)
 	defer cancel()
 	_, stderr, code, err := g.r.Run(ctx, []string{"tag", id, name}, nil)

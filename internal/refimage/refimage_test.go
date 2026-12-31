@@ -132,12 +132,26 @@ func TestBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := b.Run(ctx, dockertest.New(t), io.Discard); err == nil {
+		t.Fatal("built without a Claude Code version")
+	}
+	for _, v := range []string{"", "latest", "2.1", "2.1.352\n", "2.1.352 --build-arg X=1"} {
+		if b.SetClaudeVersion(v) == nil {
+			t.Fatalf("version %q accepted", v)
+		}
+	}
+	if err := b.SetClaudeVersion("2.1.352"); err != nil {
+		t.Fatal(err)
+	}
+	if b.SetClaudeVersion("2.1.358") == nil || b.ClaudeVersion() != "2.1.352" {
+		t.Fatal("version set twice")
+	}
 	if err := b.SetDockerfile(images.ControllerDockerfile); err != nil {
 		t.Fatal(err)
 	}
 	f := dockertest.New(t)
 	args := b.Args()
-	want := []string{"buildx", "build", "--progress=plain", "--iidfile", filepath.Join(st, "build", strings.Repeat("07", 16), "iid"), filepath.Join(st, "build", strings.Repeat("07", 16), "context")}
+	want := []string{"buildx", "build", "--progress=plain", "--build-arg", "CLAUDE_VERSION=2.1.352", "--iidfile", filepath.Join(st, "build", strings.Repeat("07", 16), "iid"), filepath.Join(st, "build", strings.Repeat("07", 16), "context")}
 	if strings.Join(args, " ") != strings.Join(want, " ") {
 		t.Fatalf("args %v", args)
 	}
@@ -205,7 +219,7 @@ func TestReusable(t *testing.T) {
 	if rec, err := Reusable(ctx, f, st, "amd64"); rec != nil || err != nil {
 		t.Fatalf("no record: %v %v", rec, err)
 	}
-	rec := Record{ImageID: goodID, DockerfileSHA256: images.DockerfileSHA256(), BuiltAt: time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)}
+	rec := Record{ImageID: goodID, DockerfileSHA256: images.DockerfileSHA256(), ClaudeVersion: "2.1.352", ClaudeChannel: "stable", BuiltAt: time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)}
 	if err := SaveRecord(st, rec); err != nil {
 		t.Fatal(err)
 	}
@@ -266,6 +280,7 @@ func TestBuildStreamsSafely(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Remove()
+	b.SetClaudeVersion("2.1.352")
 	f := dockertest.New(t)
 	f.On(b.Args(), dockertest.Response{ExitCode: 1, Stdout: "#5 RUN apt-get update\n", Stderr: "\x1b]52;c;cGF5bG9hZA==\x07\x1b[2Jfailed\n"})
 	var out strings.Builder
@@ -382,7 +397,7 @@ func TestReusableWithRuntimes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := Record{ImageID: goodID, DockerfileSHA256: sum, Runtimes: []string{"python"}, BuiltAt: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
+	rec := Record{ImageID: goodID, DockerfileSHA256: sum, ClaudeVersion: "2.1.352", ClaudeChannel: "stable", Runtimes: []string{"python"}, BuiltAt: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
 	SaveRecord(st, rec)
 	if got, err := Reusable(ctx, f, st, "amd64"); err != nil || got == nil || !reflect.DeepEqual(got.Runtimes, []string{"python"}) {
 		t.Fatalf("python build: %v %v", got, err)
@@ -394,8 +409,44 @@ func TestReusableWithRuntimes(t *testing.T) {
 		t.Fatalf("mismatched checksum: %v %v", got, err)
 	}
 	// A runtime this binary doesn't know: an error, not a default.
-	os.WriteFile(RecordFile(st), []byte(`{"image_id":"`+goodID+`","dockerfile_sha256":"`+sum+`","runtimes":["cobol"],"built_at":"2026-12-16T00:00:00Z"}`), 0o600)
+	os.WriteFile(RecordFile(st), []byte(`{"image_id":"`+goodID+`","dockerfile_sha256":"`+sum+`","claude_version":"2.1.352","claude_channel":"stable","runtimes":["cobol"],"built_at":"2026-12-16T00:00:00Z"}`), 0o600)
 	if got, err := Reusable(ctx, f, st, "amd64"); got != nil || err == nil || !strings.Contains(err.Error(), "cobol") {
 		t.Fatalf("unknown runtime: %v %v", got, err)
+	}
+}
+
+// The record names the Claude Code version and channel; a record without
+// them (from before Warden tracked them) or with bad ones is an error, and
+// the channel is read back as written.
+func TestRecordClaudeVersion(t *testing.T) {
+	st := stateDir(t)
+	f := dockertest.New(t)
+	script(t, f, goodID, good())
+	at := `,"built_at":"2026-12-16T00:00:00Z"}`
+	head := `{"image_id":"` + goodID + `","dockerfile_sha256":"` + images.DockerfileSHA256() + `","runtimes":[]`
+	for name, fields := range map[string]string{
+		"none":        "",
+		"no channel":  `,"claude_version":"2.1.352"`,
+		"no version":  `,"claude_channel":"stable"`,
+		"bad version": `,"claude_version":"2.1.352\n","claude_channel":"stable"`,
+		"a word":      `,"claude_version":"latest","claude_channel":"stable"`,
+		"bad channel": `,"claude_version":"2.1.352","claude_channel":"beta"`,
+	} {
+		os.WriteFile(RecordFile(st), []byte(head+fields+at), 0o600)
+		if rec, err := LoadRecord(st); rec != nil || err == nil {
+			t.Errorf("%s: %+v %v", name, rec, err)
+		}
+	}
+	os.WriteFile(RecordFile(st), []byte(head+`,"claude_version":"2.1.358","claude_channel":"latest"`+at), 0o600)
+	rec, err := Reusable(ctx, f, st, "amd64")
+	if err != nil || rec.ClaudeVersion != "2.1.358" || rec.ClaudeChannel != "latest" {
+		t.Fatalf("latest: %+v %v", rec, err)
+	}
+}
+
+func TestTagName(t *testing.T) {
+	rec := Record{ClaudeVersion: "2.1.352", DockerfileSHA256: "0123456789abcdef" + strings.Repeat("0", 48)}
+	if got := TagName(rec); got != "warden-controller:2.1.352-0123456789ab" {
+		t.Fatal(got)
 	}
 }

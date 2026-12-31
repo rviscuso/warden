@@ -125,3 +125,6 @@ func parse(v string) ([3]int, error) {
 	}
 	return p, nil
 }
+
+// ValidChannel reports whether c is a channel Latest accepts.
+func ValidChannel(c string) bool { return channels[c] }

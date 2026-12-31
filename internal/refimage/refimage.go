@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/rviscuso/warden/images"
+	"github.com/rviscuso/warden/internal/claudever"
 	"github.com/rviscuso/warden/internal/docker"
 	"github.com/rviscuso/warden/internal/paths"
 	"github.com/rviscuso/warden/internal/termsafe"
@@ -133,9 +134,11 @@ const BuildxHint = "docker buildx is not installed: install docker-buildx (Debia
 // BuildDir is where build contexts are made, under the state directory.
 func BuildDir(stateDir string) string { return filepath.Join(stateDir, "build") }
 
-// Build is one prepared build: a fresh directory holding only the context.
+// Build is one prepared build: a fresh directory holding only the context,
+// and the Claude Code version it installs.
 type Build struct {
-	dir string
+	dir           string
+	claudeVersion string
 }
 
 // Prepare makes a fresh <state>/build/<random>/ with an empty context/
@@ -191,6 +194,23 @@ func (b *Build) SetDockerfile(dockerfile []byte) error {
 	return nil
 }
 
+// SetClaudeVersion sets the Claude Code version the build installs (the
+// CLAUDE_VERSION build argument), once. It must be a version the lookup
+// returns; the build itself then checks it against the signed manifest.
+func (b *Build) SetClaudeVersion(v string) error {
+	if b.claudeVersion != "" {
+		return errors.New("build: the Claude Code version is already set")
+	}
+	if !claudever.Valid(v) {
+		return fmt.Errorf("build: %q is not a Claude Code version", v)
+	}
+	b.claudeVersion = v
+	return nil
+}
+
+// ClaudeVersion is the version SetClaudeVersion set.
+func (b *Build) ClaudeVersion() string { return b.claudeVersion }
+
 func (b *Build) dockerfile() string { return filepath.Join(b.Context(), "Dockerfile") }
 
 // Context is the build context directory.
@@ -218,7 +238,7 @@ func (b *Build) Runner(r docker.Runner, uid int) (docker.Runner, error) {
 
 // Args is the docker argv for the build, shown to the user before it runs.
 func (b *Build) Args() []string {
-	return []string{"buildx", "build", "--progress=plain", "--iidfile", b.iidFile(), b.Context()}
+	return []string{"buildx", "build", "--progress=plain", "--build-arg", "CLAUDE_VERSION=" + b.claudeVersion, "--iidfile", b.iidFile(), b.Context()}
 }
 
 // Remove deletes the build directory.
@@ -230,6 +250,9 @@ func (b *Build) Remove() error { return os.RemoveAll(b.dir) }
 func (b *Build) Run(ctx context.Context, r docker.Streamer, w io.Writer) (string, error) {
 	if fi, err := os.Stat(b.dockerfile()); err != nil || !fi.Mode().IsRegular() {
 		return "", errors.New("build: no Dockerfile in the context (SetDockerfile first)")
+	}
+	if b.claudeVersion == "" {
+		return "", errors.New("build: no Claude Code version (SetClaudeVersion first)")
 	}
 	ctx, cancel := context.WithTimeout(ctx, BuildTimeout)
 	defer cancel()
@@ -254,10 +277,13 @@ func (b *Build) Run(ctx context.Context, r docker.Streamer, w io.Writer) (string
 }
 
 // Record is <state>/reference-image.json: the last reference build, with
-// the runtimes it added (none: the reference image alone).
+// the runtimes it added (none: the reference image alone) and the Claude
+// Code version and channel it installed.
 type Record struct {
 	ImageID          string    `json:"image_id"`
 	DockerfileSHA256 string    `json:"dockerfile_sha256"`
+	ClaudeVersion    string    `json:"claude_version"`
+	ClaudeChannel    string    `json:"claude_channel"`
 	Runtimes         []string  `json:"runtimes"`
 	BuiltAt          time.Time `json:"built_at"`
 }
@@ -282,6 +308,9 @@ func LoadRecord(stateDir string) (*Record, error) {
 	}
 	if !imageID.MatchString(rec.ImageID) {
 		return nil, fmt.Errorf("%s: image_id %q is not sha256:<64 hex>", RecordFile(stateDir), rec.ImageID)
+	}
+	if !claudever.Valid(rec.ClaudeVersion) || !claudever.ValidChannel(rec.ClaudeChannel) {
+		return nil, fmt.Errorf("%s: no valid Claude Code version and channel (a build from before Warden tracked them)", RecordFile(stateDir))
 	}
 	if err := images.CheckSelection(rec.Runtimes); err != nil {
 		return nil, fmt.Errorf("%s: %w", RecordFile(stateDir), err)
@@ -317,10 +346,13 @@ func SaveRecord(stateDir string, rec Record) error {
 	return nil
 }
 
-// Reusable returns the recorded build if it may be offered as
-// the default: the record exists and is readable, it was built from the
-// Dockerfile this binary generates for the runtimes it records, and the image is still local and passes the
-// contract. Otherwise nil, with the reason (nil, nil if there is no record).
+// Reusable returns the recorded build if it may be offered as the default:
+// the record exists and is readable, it was built from the Dockerfile this
+// binary generates for the runtimes it records, and the image is still
+// local and passes the contract.
+// Otherwise nil, with the reason (nil, nil if there is no record). Whether
+// its Claude Code channel and version are the ones wanted is the caller's
+// question: a record from another channel still names its runtimes.
 func Reusable(ctx context.Context, r docker.Runner, stateDir, goarch string) (*Record, error) {
 	rec, err := LoadRecord(stateDir)
 	if err != nil || rec == nil {
@@ -341,4 +373,11 @@ func Reusable(ctx context.Context, r docker.Runner, stateDir, goarch string) (*R
 		return nil, fmt.Errorf("the recorded build %s inspects as %s", rec.ImageID, id)
 	}
 	return rec, nil
+}
+
+// TagName is the tag for a recorded build, for people reading docker
+// images: warden-controller:<claude_version>-<first 12 hex of the
+// Dockerfile's sha256>. Warden never reads it.
+func TagName(rec Record) string {
+	return "warden-controller:" + rec.ClaudeVersion + "-" + rec.DockerfileSHA256[:min(12, len(rec.DockerfileSHA256))]
 }
