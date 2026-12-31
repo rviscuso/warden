@@ -65,12 +65,18 @@ Remote Control server and Docker names.
 | Purpose | Today | Per instance |
 |---|---|---|
 | Config | `~/.config/warden/config.json` | `~/.config/warden/instances/<name>.json` |
-| State | `~/.local/state/warden/state.json` (pin and controller) | The pin, `bin/`, `docker-config/`, `canary/`, `canary.lock` and the reference build record stay global in `~/.local/state/warden/`. The controller object, `compose/` and `incidents/` move to `~/.local/state/warden/instances/<name>/` |
+| State | `~/.local/state/warden/state.json` (pin and controller) | The pin, `bin/`, `docker-config/`, `canary/` and `canary.lock` stay global in `~/.local/state/warden/`. The controller object, `compose/`, `incidents/` and the reference build record (`reference-image.json`) move to `~/.local/state/warden/instances/<name>/` |
 | Agent home | `~/.local/share/warden/agents/controller/` | `~/.local/share/warden/agents/<name>/` |
 
 All directories keep phase 1's rules: 0700, owned by the user, never loosened silently. Mount
-validation refuses a workspace that is, is inside or contains any of them, as today. Reference
-builds are shared: two instances with the same runtimes reuse one image.
+validation refuses a workspace that is, is inside or contains any of them, as today.
+
+Each instance keeps its own reference build record (decided in review). One global record would
+hold only the last build of any instance: building for one instance would replace another's
+record, and that one's reuse and its Claude Code update notice (`controller.claude-version`) would
+stop working. A second instance with the same runtimes builds again, mostly from BuildKit's cache,
+and may get the same image ID. The build context and its Docker config, `build/`, stay global:
+each build gets a fresh random directory anyway.
 
 ## Choosing the instance
 
@@ -130,7 +136,9 @@ them itself.
   through a symlink, by `-i`, and not found (with the list); nothing read from the workspace.
 - Docker names, networks and the login project per instance; two instances' compose files share
   no name; the golden file per instance.
-- Per-instance state and agent home; global pin, binary copies and reference build record.
+- Per-instance state, agent home and reference build record; global pin and binary copies. Two
+  instances with different runtimes each reuse their own build, and each one's
+  `controller.claude-version` checks its own image.
 - `warden list`; `status` outside any workspace; `host.ports` naming the other instance.
 - An old setup refused by every command, with the three steps; `warden down --all` over several
   instances, one failing and the others still stopped.
