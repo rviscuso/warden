@@ -43,12 +43,17 @@ type host struct {
 	tty     bool // stdin counts as a terminal
 	cwd     string
 	gits    []string   // git init calls (dirs)
+	lookups []string   // Claude Code lookups (channels)
 	envHook func(*env) // changes the env before the run
 	// wantDockerfile is what a scripted build expects in its context; nil
 	// means the reference Dockerfile alone.
 	wantDockerfile []byte
 	now            time.Time
-	cn             *checkstest.Canary
+	// claude is the version the Claude Code lookup returns; claudeErr makes
+	// it fail instead.
+	claude    string
+	claudeErr error
+	cn        *checkstest.Canary
 }
 
 func newHost(t *testing.T) *host {
@@ -66,7 +71,8 @@ func newHost(t *testing.T) *host {
 			"XDG_STATE_HOME":  filepath.Join(root, "state"),
 			"XDG_DATA_HOME":   filepath.Join(root, "share"),
 		},
-		now: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
+		now:    time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
+		claude: "2.1.352",
 	}
 	h.cwd = root
 	for _, d := range []string{h.home, h.ws, filepath.Join(h.ws, ".git"), filepath.Join(root, "hostfs/sys/fs/cgroup"), filepath.Join(root, "bin")} {
@@ -148,6 +154,10 @@ func (h *host) run(args ...string) result {
 		gitInit: func(_ context.Context, bin, dir, home string) error {
 			h.gits = append(h.gits, dir)
 			return os.MkdirAll(filepath.Join(dir, ".git"), 0o700)
+		},
+		claudeLatest: func(_ context.Context, channel string) (string, error) {
+			h.lookups = append(h.lookups, channel)
+			return h.claude, h.claudeErr
 		},
 	}
 	if h.envHook != nil {

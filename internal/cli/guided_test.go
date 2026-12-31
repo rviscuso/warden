@@ -75,7 +75,7 @@ func (h *host) record(id string, runtimes []string, at time.Time) {
 	if err := os.MkdirAll(h.stateDir(), 0o700); err != nil {
 		h.t.Fatal(err)
 	}
-	if err := refimage.SaveRecord(h.stateDir(), refimage.Record{ImageID: id, DockerfileSHA256: sum, Runtimes: runtimes, BuiltAt: at}); err != nil {
+	if err := refimage.SaveRecord(h.stateDir(), refimage.Record{ImageID: id, DockerfileSHA256: sum, ClaudeVersion: "2.1.352", ClaudeChannel: "stable", Runtimes: runtimes, BuiltAt: at}); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -143,7 +143,7 @@ func TestGuidedInit(t *testing.T) {
 		`✗ "bad name!": use lowercase letters`,
 		`✗ "--help": use lowercase letters, digits and '-', at most 63, starting and ending with a letter or digit`,
 		"✓ runtime image " + images.RuntimeImage,
-		"✓ controller image " + ctrlID + " (reference build of " + h.now.Add(-24*time.Hour).UTC().Format(time.DateOnly) + ", runtimes: none)\n",
+		"✓ controller image " + ctrlID + " (reference build of " + h.now.Add(-24*time.Hour).UTC().Format(time.DateOnly) + ", Claude Code 2.1.352, runtimes: none)\n",
 		"Add Python (",
 		"✓ config written to " + filepath.Join(h.configDir(), "config.json") + " (mode 0600)\n",
 		"Memory in MB (256-65536) [1536]: ",
@@ -394,7 +394,7 @@ func TestGuidedDockerUnreachable(t *testing.T) {
 // buildPrep scripts a successful reference build.
 func (h *host) scriptBuild(id string) []string {
 	dir := filepath.Join(h.stateDir(), "build", strings.Repeat("00", 16))
-	args := []string{"buildx", "build", "--progress=plain", "--iidfile", filepath.Join(dir, "iid"), filepath.Join(dir, "context")}
+	args := []string{"buildx", "build", "--progress=plain", "--build-arg", "CLAUDE_VERSION=" + h.claude, "--iidfile", filepath.Join(dir, "iid"), filepath.Join(dir, "context")}
 	dc := filepath.Join(dir, "docker-config")
 	h.fake.On([]string{"buildx", "version"}, dockertest.Response{Stdout: "buildx v0.20.0\n"})
 	h.fake.On(args, dockertest.Response{Do: func([]byte) {
@@ -416,7 +416,7 @@ func (h *host) scriptBuild(id string) []string {
 		df = h.wantDockerfile
 	}
 	sum := sha256.Sum256(df)
-	h.fake.On([]string{"tag", id, "warden-controller:" + hex.EncodeToString(sum[:])[:12]}, dockertest.Response{})
+	h.fake.On([]string{"tag", id, "warden-controller:" + h.claude + "-" + hex.EncodeToString(sum[:])[:12]}, dockertest.Response{})
 	h.fake.On(inspectJSONArgs(id), dockertest.Response{Stdout: goodImage(id)})
 	return args
 }
@@ -577,6 +577,7 @@ func TestGuidedBuildsAndReuses(t *testing.T) {
 		t.Fatalf("exit %d", r.code)
 	}
 	ref, _ := images.Describe(images.ControllerDockerfile)
+	ref.ClaudeVersion, ref.ClaudeChannel = "2.1.352", "stable"
 	for _, want := range []string{"Add Python (", "Reference image: " + ref.String() + ".", "    docker " + strings.Join(args, " "), "Build it now? [y/N] ", "✓ built " + built} {
 		if !strings.Contains(r.stderr, want) {
 			t.Errorf("stderr lacks %q", want)
@@ -611,7 +612,7 @@ func TestGuidedBuildsAndReuses(t *testing.T) {
 	h.fake.Calls = nil
 	h.answers(slices.Concat(h.pre(), keep)...)
 	r = h.run("init")
-	want := "✓ controller image " + built + " (reference build of " + h.now.UTC().Format(time.DateOnly) + ", runtimes: none)\n"
+	want := "✓ controller image " + built + " (reference build of " + h.now.UTC().Format(time.DateOnly) + ", Claude Code 2.1.352, runtimes: none)\n"
 	if r.code != 0 || !strings.Contains(r.stderr, want) {
 		t.Fatalf("exit %d, stderr lacks %q:\n%s", r.code, want, r.stderr)
 	}
@@ -806,7 +807,7 @@ func TestYesDefault(t *testing.T) {
 // tags.
 func TestGuidedTagsTheBuild(t *testing.T) {
 	built := "sha256:" + strings.Repeat("b7", 32)
-	tag := []string{"tag", built, "warden-controller:" + images.DockerfileSHA256()[:12]}
+	tag := []string{"tag", built, "warden-controller:2.1.352-" + images.DockerfileSHA256()[:12]}
 
 	h := newHost(t)
 	h.scriptBuild(built)
@@ -945,5 +946,96 @@ func TestGuidedName(t *testing.T) {
 		if config.ValidateRemoteControlName(guidedName(ws)) != nil {
 			t.Errorf("guidedName(%q) is not a valid name", ws)
 		}
+	}
+}
+
+// The build installs the channel's current Claude Code and records it; a
+// newer release makes the next init build again instead of reusing.
+func TestGuidedClaudeVersion(t *testing.T) {
+	h := newHost(t)
+	built := "sha256:" + strings.Repeat("d1", 32)
+	args := h.scriptBuild(built)
+	h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
+	r := h.run("init")
+	if r.code != 0 || !h.fake.Called(args) || !slices.Equal(h.lookups, []string{"stable"}) {
+		t.Fatalf("exit %d, lookups %v\n%s", r.code, h.lookups, r.stderr)
+	}
+	if !strings.Contains(r.stderr, "Reference image: Claude Code 2.1.352 (stable) on debian:") || !strings.Contains(r.stderr, " --build-arg CLAUDE_VERSION=2.1.352 ") {
+		t.Fatalf("stderr:\n%s", r.stderr)
+	}
+	rec, _ := refimage.LoadRecord(h.stateDir())
+	if rec == nil || rec.ClaudeVersion != "2.1.352" || rec.ClaudeChannel != "stable" {
+		t.Fatalf("record %+v", rec)
+	}
+
+	// 2.1.358 is out: the next init builds it.
+	os.Remove(filepath.Join(h.configDir(), "config.json"))
+	h.claude = "2.1.358"
+	newer := "sha256:" + strings.Repeat("d2", 32)
+	args = h.scriptBuild(newer)
+	h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
+	r = h.run("init")
+	if r.code != 0 || !h.fake.Called(args) || !strings.Contains(r.stderr, "  The last build has Claude Code 2.1.352; stable is now 2.1.358.\n") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	if rec, _ := refimage.LoadRecord(h.stateDir()); rec == nil || rec.ImageID != newer || rec.ClaudeVersion != "2.1.358" {
+		t.Fatalf("record %+v", rec)
+	}
+	if h.readConfig().Controller.Image != newer {
+		t.Fatal("config lacks the new build")
+	}
+}
+
+// A failed lookup reuses a build that matches otherwise, with a warning;
+// with nothing to reuse it ends init: no build, nothing written.
+func TestGuidedLookupFails(t *testing.T) {
+	h := newHost(t)
+	h.guided(slices.Concat(h.pre(), keep)...)
+	h.claudeErr = errors.New("dial tcp: no route to host")
+	r := h.run("init")
+	if r.code != 0 || !strings.Contains(r.stderr, "  ! couldn't check for a newer Claude Code: dial tcp: no route to host\n") ||
+		!strings.Contains(r.stderr, "✓ controller image "+ctrlID) {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+
+	for name, claude := range map[string]struct {
+		v   string
+		err error
+	}{"error": {"", errors.New("HTTP 503")}, "not a version": {"2.1.352 --build-arg X=1", nil}} {
+		h := newHost(t)
+		args := h.scriptBuild("sha256:" + strings.Repeat("d3", 32))
+		h.claude, h.claudeErr = claude.v, claude.err
+		h.answers(slices.Concat(h.pre(), keep, []string{"y"})...)
+		r := h.run("init")
+		if r.code != 1 || !strings.Contains(r.stderr, "warden init: couldn't look up the newest Claude Code (stable): ") ||
+			!strings.Contains(r.stderr, "; nothing written. Run warden init again") {
+			t.Fatalf("%s: exit %d\n%s", name, r.code, r.stderr)
+		}
+		if h.fake.Called(args) || h.fake.Called([]string{"buildx", "version"}) || strings.Contains(r.stderr, "Build it now?") {
+			t.Fatalf("%s: built without a version", name)
+		}
+		h.noConfig()
+	}
+}
+
+// A build from another channel isn't reused, but its runtimes are the
+// defaults.
+func TestGuidedOtherChannelBuilds(t *testing.T) {
+	h := newHost(t)
+	sum, _ := images.DockerfileSHA256For([]string{"python"})
+	os.MkdirAll(h.stateDir(), 0o700)
+	refimage.SaveRecord(h.stateDir(), refimage.Record{ImageID: ctrlID, DockerfileSHA256: sum, ClaudeVersion: "2.1.352", ClaudeChannel: "latest", Runtimes: []string{"python"}, BuiltAt: h.now})
+	h.fake.On(inspectJSONArgs(ctrlID), dockertest.Response{Stdout: goodImage(ctrlID)})
+	df, _ := images.Dockerfile([]string{"python"})
+	h.wantDockerfile = df
+	built := "sha256:" + strings.Repeat("d4", 32)
+	args := h.scriptBuild(built)
+	h.answers(slices.Concat(h.pre(), keep, []string{"", "y"})...)
+	r := h.run("init")
+	if r.code != 0 || !h.fake.Called(args) || !strings.Contains(r.stderr, "[Y/n]") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	if rec, _ := refimage.LoadRecord(h.stateDir()); rec == nil || rec.ClaudeChannel != "stable" || rec.ImageID != built {
+		t.Fatalf("record %+v", rec)
 	}
 }

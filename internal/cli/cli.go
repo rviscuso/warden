@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/rviscuso/warden/internal/canary"
+	"github.com/rviscuso/warden/internal/claudever"
 	"github.com/rviscuso/warden/internal/config"
 	"github.com/rviscuso/warden/internal/controller"
 	"github.com/rviscuso/warden/internal/docker"
@@ -67,6 +68,9 @@ type env struct {
 	defaultSocket string   // config.DefaultSocket in production
 	gitPaths      []string // gitinit.BinaryPaths in production
 	gitInit       func(ctx context.Context, binary, dir, home string) error
+	// claudeLatest looks up a channel's newest Claude Code version (guided
+	// init, warden build, controller.claude-version). nil fails.
+	claudeLatest func(ctx context.Context, channel string) (string, error)
 
 	// the canary (init, check)
 	executable   func() (string, error)
@@ -111,6 +115,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		defaultSocket: config.DefaultSocket,
 		gitPaths:      gitinit.BinaryPaths,
 		gitInit:       gitinit.Init,
+		claudeLatest:  claudever.Lookup{}.Latest,
 
 		// Every listener goes through netx: MPTCP off (DESIGN.md §2).
 		listen: func(address string) (net.Listener, error) {
