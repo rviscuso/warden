@@ -91,8 +91,8 @@ func TestCanaryLive(t *testing.T) {
 			t.Errorf("%s: %s %s", c.ID, c.Status, c.Detail)
 		}
 	}
-	if n != 19 {
-		t.Errorf("%d canary checks, want 19", n)
+	if n != 20 {
+		t.Errorf("%d canary checks, want 20", n)
 	}
 	noCanaryLeft(t, s)
 
@@ -138,6 +138,7 @@ func TestCanaryNegativeControl(t *testing.T) {
 		"--entrypoint", "/warden", image,
 		"probe", "--proxy", "warden-canary-proxy:3128", "--allow-host", "api.anthropic.com",
 		"--deny-host", canary.DenyHost, "--dns-host", "api.anthropic.com", "--route", canary.RouteControl, "--dir", "/canary",
+		"--forward", canary.ProxyName + ":" + strconv.Itoa(canary.ForwardPort), "--other", canary.ProxyName + ":" + strconv.Itoa(canary.OtherPort),
 	}
 	out, errOut, code, err := r.Run(ctx, args, nil)
 	defer r.Run(context.Background(), []string{"rm", "-f", name}, nil)
