@@ -171,3 +171,44 @@ func TestControllerRejects(t *testing.T) {
 		t.Fatal("nil controller running")
 	}
 }
+
+// An instance's controller record: missing is nil, round trip, nil
+// removes it, invalid or unknown fields refused.
+func TestControllerFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "controller.json")
+	if c, err := LoadController(p); c != nil || err != nil {
+		t.Fatalf("missing: %v %v", c, err)
+	}
+	c := sampleController()
+	if err := SaveController(p, c); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v %v", fi, err)
+	}
+	got, err := LoadController(p)
+	if err != nil || got.ControllerID != c.ControllerID || !got.Running() {
+		t.Fatalf("got %+v %v", got, err)
+	}
+	bad := sampleController()
+	bad.ProxyID = "abc"
+	if err := SaveController(p, bad); err == nil {
+		t.Fatal("saved an invalid record")
+	}
+	for name, data := range map[string]string{"unknown field": `{"applied_compose":"x","applied_at":"2026-11-01T12:00:00Z","extra":1}`,
+		"invalid": `{"applied_compose":""}`, "trailing": `{"applied_compose":"x","applied_at":"2026-11-01T12:00:00Z"} {}`} {
+		os.WriteFile(p, []byte(data), 0o600)
+		if _, err := LoadController(p); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+	if err := SaveController(p, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("nil didn't remove the record")
+	}
+	if err := SaveController(p, nil); err != nil {
+		t.Fatalf("removing twice: %v", err)
+	}
+}

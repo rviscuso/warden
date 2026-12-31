@@ -1,5 +1,6 @@
 // Package state reads and writes state.json: the daemon pin and what Warden
-// recorded about the daemon when it was pinned. Warden is the only writer;
+// recorded about the daemon when it was pinned, shared by every instance;
+// and each instance's controller record (docs/phase-1c.md). Warden is the only writer;
 // anything unexpected in the file is an error (fail closed).
 package state
 
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,11 +19,14 @@ import (
 
 // State is the whole of state.json.
 type State struct {
-	Version       int         `json:"version"`
-	WardenVersion string      `json:"warden_version"`
-	Daemon        Daemon      `json:"daemon"`
-	InitializedAt time.Time   `json:"initialized_at"`
-	Controller    *Controller `json:"controller,omitempty"` // set by up
+	Version       int       `json:"version"`
+	WardenVersion string    `json:"warden_version"`
+	Daemon        Daemon    `json:"daemon"`
+	InitializedAt time.Time `json:"initialized_at"`
+	// Controller is where phase 1 kept up's record. Since phase 1c each
+	// instance has its own (LoadController); this stays so an older state
+	// file still loads (unknown fields are refused), and nothing reads it.
+	Controller *Controller `json:"controller,omitempty"`
 }
 
 // Daemon is the pinned daemon and the versions seen when it was pinned.
@@ -134,7 +139,12 @@ func Save(path string, s *State) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(s, "", "  ")
+	return writeJSON(path, s)
+}
+
+// writeJSON writes v as indented JSON, atomically, mode 0600.
+func writeJSON(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -159,4 +169,45 @@ func Save(path string, s *State) error {
 		return fmt.Errorf("write state: %w", err)
 	}
 	return nil
+}
+
+// LoadController reads and validates an instance's controller record. A
+// missing file is (nil, nil): the instance isn't up and has no incident.
+func LoadController(path string) (*Controller, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read controller record: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var c Controller
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("controller record %s: %w", path, err)
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, fmt.Errorf("controller record %s: unexpected data after the JSON object", path)
+	}
+	if err := c.Validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &c, nil
+}
+
+// SaveController validates c and writes it atomically with mode 0600; nil
+// removes the record.
+func SaveController(path string, c *Controller) error {
+	if c == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove controller record: %w", err)
+		}
+		return nil
+	}
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	return writeJSON(path, c)
 }
