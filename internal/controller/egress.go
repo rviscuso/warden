@@ -108,7 +108,28 @@ func Egress(env Env, sub string, hosts []string) error {
 		fmt.Fprintln(env.Stdout, "Nothing to change; config.json is unchanged.")
 		return nil
 	}
+	if err := proposeConfig(env, file, old, next, warning(sub == "open")); err != nil {
+		return err
+	}
+	fmt.Fprintln(env.Stdout, "Written. It takes effect at the next warden up, which shows the change.")
+	if next.Egress.AllowAll && sub != "open" {
+		fmt.Fprintln(env.Stdout, "Egress is still open: the list has no effect until warden egress reset, which also sets it back to the Anthropic hosts.")
+	}
+	return nil
+}
 
+func warning(open bool) string {
+	if open {
+		return OpenWarning
+	}
+	return ""
+}
+
+// proposeConfig shows next as the new config.json with a diff against old,
+// prints warning (if any) on stderr, asks Write it? [y/N] and writes it on
+// y, atomically. Anything else is an error: nothing written. It never
+// writes what wouldn't load.
+func proposeConfig(env Env, file string, old []byte, next config.Config, warning string) error {
 	data, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return err
@@ -121,8 +142,8 @@ func Egress(env Env, sub string, hosts []string) error {
 	env.Stdout.Write(data)
 	fmt.Fprintf(env.Stdout, "\nChanges:\n\n%s\n", strings.Replace(Diff(old, data), "--- applied\n", "--- current\n", 1))
 	fmt.Fprintln(env.Stdout, "Warden writes its own format: comments and key order you added by hand are not kept.")
-	if sub == "open" {
-		fmt.Fprintf(env.Stderr, "\n%s\n\n", OpenWarning)
+	if warning != "" {
+		fmt.Fprintf(env.Stderr, "\n%s\n\n", warning)
 	}
 	fmt.Fprint(env.Stderr, "Write it? [y/N] ")
 	if !confirmed(env.Stdin) {
@@ -130,10 +151,6 @@ func Egress(env Env, sub string, hosts []string) error {
 	}
 	if err := writeAtomic(file, data); err != nil {
 		return fmt.Errorf("write %s: %w", file, err)
-	}
-	fmt.Fprintln(env.Stdout, "Written. It takes effect at the next warden up, which shows the change.")
-	if next.Egress.AllowAll && sub != "open" {
-		fmt.Fprintln(env.Stdout, "Egress is still open: the list has no effect until warden egress reset, which also sets it back to the Anthropic hosts.")
 	}
 	return nil
 }
