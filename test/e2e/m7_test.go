@@ -20,6 +20,7 @@ import (
 	"unsafe"
 
 	"github.com/rviscuso/warden/images"
+	"github.com/rviscuso/warden/internal/claudever"
 	"github.com/rviscuso/warden/internal/config"
 	"github.com/rviscuso/warden/internal/refimage"
 )
@@ -225,6 +226,20 @@ func TestGuidedInit(t *testing.T) {
 	if _, err := refimage.Check(context.Background(), dockerRunner(t), built, runtime.GOARCH); err != nil {
 		t.Fatalf("built image: %v", err)
 	}
+	// It has the Claude Code version init looked up, and is tagged with it.
+	rec, err := refimage.LoadRecord(filepath.Join(s.state, "warden"))
+	if err != nil || rec == nil || rec.ImageID != built || rec.ClaudeChannel != "stable" {
+		t.Fatalf("record %+v %v", rec, err)
+	}
+	if !strings.Contains(out, "Reference image: Claude Code "+rec.ClaudeVersion+" (stable) on ") {
+		t.Errorf("the summary doesn't name Claude Code %s", rec.ClaudeVersion)
+	}
+	if got := claudeVersionOf(t, built); got != rec.ClaudeVersion+" (Claude Code)" {
+		t.Errorf("claude --version in the built image: %q, want %s (Claude Code)", got, rec.ClaudeVersion)
+	}
+	if id := imageID(t, refimage.TagName(*rec)); id != built {
+		t.Errorf("%s is %s, want %s", refimage.TagName(*rec), id, built)
+	}
 	if err := os.Remove(s.configFile()); err != nil {
 		t.Fatal(err)
 	}
@@ -237,6 +252,12 @@ func TestGuidedInit(t *testing.T) {
 	}
 	if s.loadConfig(t).Controller.Image != built {
 		t.Fatal("second run didn't reuse the build")
+	}
+	// warden build finds the build up to date: nothing built, nothing to write.
+	out, code = s.wardenTTY(t, 5*time.Minute, noRuntimes(), "build")
+	t.Logf("warden build:\n%s", out)
+	if code != 0 || !strings.Contains(out, "already up to date: controller image "+built) || !strings.Contains(out, "nothing to write") || strings.Contains(out, "building") {
+		t.Fatalf("warden build: exit %d", code)
 	}
 }
 
@@ -297,7 +318,9 @@ func noRuntimes() []string {
 }
 
 // recordAsBuild records id in the sandbox as Warden's reference build with
-// no runtimes, as a guided init that built it would. Guided init has had no
+// no runtimes and the stable channel's current Claude Code, as a guided
+// init that built it today would (if the lookup fails here, init's fails
+// too, and it reuses the build with a warning). Guided init has had no
 // image question since the init change, so this is how a test hands it an
 // existing image (CONTROLLER_IMAGE) without building. The image should be
 // a build of this commit's reference Dockerfile: init still holds it to the
@@ -308,7 +331,12 @@ func recordAsBuild(t *testing.T, s sandbox, id string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rec := refimage.Record{ImageID: id, DockerfileSHA256: images.DockerfileSHA256(), Runtimes: []string{}, BuiltAt: time.Now().UTC()}
+	version, err := claudever.Lookup{}.Latest(context.Background(), "stable")
+	if err != nil {
+		t.Logf("Claude Code lookup: %v", err)
+		version = "0.0.0"
+	}
+	rec := refimage.Record{ImageID: id, DockerfileSHA256: images.DockerfileSHA256(), ClaudeVersion: version, ClaudeChannel: "stable", Runtimes: []string{}, BuiltAt: time.Now().UTC()}
 	if err := refimage.SaveRecord(dir, rec); err != nil {
 		t.Fatal(err)
 	}
