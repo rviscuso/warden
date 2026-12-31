@@ -34,7 +34,7 @@ var (
 		"Session: " + sessionLink + "\n"
 )
 
-func (h *host) composeFile() string { return filepath.Join(h.stateDir(), "compose", "warden.json") }
+func (h *host) composeFile() string { return filepath.Join(h.instStateDir(), "compose", "warden.json") }
 
 // proc writes a fixture process into the host's /proc.
 func (h *host) proc(pid, ppid int, name string, uid, gid int, capEff string) {
@@ -69,25 +69,25 @@ func upHost(t *testing.T) *host {
 
 func (h *host) scriptUp() {
 	f := h.composeFile()
-	h.fake.On([]string{"compose", "-p", "warden", "-f", f, "up", "-d"}, dockertest.Response{})
-	h.fake.On([]string{"compose", "-p", "warden", "-f", f, "down"}, dockertest.Response{})
-	h.fake.On([]string{"compose", "-p", "warden", "-f", f, "stop", "-t", "0"}, dockertest.Response{})
-	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy", "warden-controller"},
+	h.fake.On([]string{"compose", "-p", "warden-ws", "-f", f, "up", "-d"}, dockertest.Response{})
+	h.fake.On([]string{"compose", "-p", "warden-ws", "-f", f, "down"}, dockertest.Response{})
+	h.fake.On([]string{"compose", "-p", "warden-ws", "-f", f, "stop", "-t", "0"}, dockertest.Response{})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-proxy", "warden-ws-controller"},
 		dockertest.Response{Stdout: "[" + inspectJSON(proxyID, "exited", "x")[1:len(inspectJSON(proxyID, "exited", "x"))-1] + "," + inspectJSON(controllerID, "exited", "x")[1:len(inspectJSON(controllerID, "exited", "x"))-1] + "]"})
-	h.fake.On([]string{"compose", "-p", "warden", "down"}, dockertest.Response{})
-	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.Id}}", "warden-proxy", "warden-controller"},
+	h.fake.On([]string{"compose", "-p", "warden-ws", "down"}, dockertest.Response{})
+	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.Id}}", "warden-ws-proxy", "warden-ws-controller"},
 		dockertest.Response{Stdout: proxyID + "\n" + controllerID + "\n"})
-	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-proxy"}, dockertest.Response{Stdout: "true 600\n"})
-	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-controller"}, dockertest.Response{Stdout: "true 700\n"})
+	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-ws-proxy"}, dockertest.Response{Stdout: "true 600\n"})
+	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", "warden-ws-controller"}, dockertest.Response{Stdout: "true 700\n"})
 	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", controllerID}, dockertest.Response{Stdout: "true 700\n"})
-	h.fake.On([]string{"logs", "--tail", "200", "warden-controller"}, dockertest.Response{Stdout: serverLog})
+	h.fake.On([]string{"logs", "--tail", "200", "warden-ws-controller"}, dockertest.Response{Stdout: serverLog})
 	h.signedIn(true)
-	h.fake.On([]string{"compose", "-p", "warden-login", "down"}, dockertest.Response{})
+	h.fake.On([]string{"compose", "-p", "warden-ws-login", "down"}, dockertest.Response{})
 }
 
 // loginArgs is compose run of the sign-in service.
 func (h *host) loginArgs(terminal bool, args ...string) []string {
-	a := []string{"compose", "-p", "warden-login", "-f", filepath.Join(h.stateDir(), "compose", "warden-login.json"), "run", "--rm"}
+	a := []string{"compose", "-p", "warden-ws-login", "-f", filepath.Join(h.instStateDir(), "compose", "login.json"), "run", "--rm"}
 	if !terminal {
 		a = append(a, "-T")
 	}
@@ -123,7 +123,7 @@ func TestUpFirstApply(t *testing.T) {
 	if strings.Count(string(applied), `"net.mptcp.enabled": "0"`) != 2 {
 		t.Errorf("MPTCP not turned off in both services:\n%s", applied)
 	}
-	for _, want := range []string{"First up: applying " + h.composeFile() + ".\n", "Verified warden-proxy and warden-controller", "no new privileges.\n" + sessionNote} {
+	for _, want := range []string{"First up: applying " + h.composeFile() + ".\n", "Verified warden-ws-proxy and warden-ws-controller", "no new privileges.\n" + sessionNote} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, r.stdout)
 		}
@@ -135,14 +135,14 @@ func TestUpFirstApply(t *testing.T) {
 	if fi, _ := os.Stat(h.composeFile()); fi.Mode().Perm() != 0o600 {
 		t.Errorf("compose file mode %v", fi.Mode())
 	}
-	home := filepath.Join(h.shareDir(), "agents", "controller")
+	home := filepath.Join(h.shareDir(), "agents", "ws")
 	if fi, err := os.Stat(home); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Errorf("agent home: %v %v", fi, err)
 	}
 	if !strings.Contains(string(applied), `"source": "`+home+`"`) || !strings.Contains(string(applied), `"source": "`+h.ws+`"`) {
 		t.Errorf("binds:\n%s", applied)
 	}
-	c := h.loadState().Controller
+	c := h.loadController()
 	if c == nil || c.AppliedCompose != string(applied) || c.ProxyID != proxyID || c.ControllerID != controllerID || c.RemoteControlURL != "" {
 		t.Fatalf("state %+v", c)
 	}
@@ -151,7 +151,7 @@ func TestUpFirstApply(t *testing.T) {
 // A changed sandbox is applied only on "y": anything else leaves the
 // applied file, state and the running containers as they were.
 func TestUpDeclined(t *testing.T) {
-	up := []string{"compose", "-p", "warden", "-f", "", "up", "-d"}
+	up := []string{"compose", "-p", "warden-ws", "-f", "", "up", "-d"}
 	for _, answer := range []string{"", "n\n", "yes\n", "Y\n"} {
 		h := upHost(t)
 		if r := h.run("up"); r.code != ExitOK {
@@ -159,7 +159,7 @@ func TestUpDeclined(t *testing.T) {
 		}
 		up[4] = h.composeFile()
 		before, _ := os.ReadFile(h.composeFile())
-		was := *h.loadState().Controller
+		was := *h.loadController()
 		ups := countCalls(h, up...)
 		h.addDomain("docs.example.com")
 		h.stdin = answer
@@ -173,7 +173,7 @@ func TestUpDeclined(t *testing.T) {
 		if after, _ := os.ReadFile(h.composeFile()); string(after) != string(before) {
 			t.Errorf("answer %q: compose file written", answer)
 		}
-		if c := h.loadState().Controller; c == nil || c.AppliedCompose != was.AppliedCompose || !c.AppliedAt.Equal(was.AppliedAt) {
+		if c := h.loadController(); c == nil || c.AppliedCompose != was.AppliedCompose || !c.AppliedAt.Equal(was.AppliedAt) {
 			t.Errorf("answer %q: state changed", answer)
 		}
 	}
@@ -203,7 +203,7 @@ func TestUpDiffAndSameContainer(t *testing.T) {
 // addDomain adds host to the config's egress.allow, as a hand edit would.
 func (h *host) addDomain(host string) {
 	h.t.Helper()
-	file := filepath.Join(h.configDir(), "config.json")
+	file := h.configFile()
 	cfg, err := os.ReadFile(file)
 	if err != nil {
 		h.t.Fatal(err)
@@ -231,23 +231,23 @@ func TestUpVerificationFailureKeepsEvidence(t *testing.T) {
 	h := upHost(t)
 	h.proc(701, 700, "claude", os.Getuid(), os.Getgid(), "00000000a80425fb")
 	r := h.run("up")
-	if r.code != ExitFail || !strings.Contains(r.stderr, "post-start verification failed for warden-controller") ||
+	if r.code != ExitFail || !strings.Contains(r.stderr, "post-start verification failed for warden-ws-controller") ||
 		!strings.Contains(r.stderr, "CapEff 00000000a80425fb") || !strings.Contains(r.stderr, "they are kept for inspection") {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}
-	if !h.called("compose", "-p", "warden", "-f", h.composeFile(), "stop", "-t", "0") {
+	if !h.called("compose", "-p", "warden-ws", "-f", h.composeFile(), "stop", "-t", "0") {
 		t.Error("the containers weren't stopped at once")
 	}
 	for _, c := range h.fake.Calls {
-		if strings.Join(c, " ") == strings.Join([]string{"compose", "-p", "warden", "-f", h.composeFile(), "down"}, " ") {
+		if strings.Join(c, " ") == strings.Join([]string{"compose", "-p", "warden-ws", "-f", h.composeFile(), "down"}, " ") {
 			t.Error("the evidence was removed")
 		}
 	}
-	c := h.loadState().Controller
+	c := h.loadController()
 	if c == nil || !c.Running() || c.Incident == "" {
 		t.Fatalf("state after a failed verification: %+v", c)
 	}
-	if filepath.Dir(c.Incident) != filepath.Join(h.stateDir(), "incidents") || !strings.Contains(r.stderr, "Evidence: "+c.Incident) ||
+	if filepath.Dir(c.Incident) != filepath.Join(h.instStateDir(), "incidents") || !strings.Contains(r.stderr, "Evidence: "+c.Incident) ||
 		!strings.Contains(r.stderr, "fix: inspect the stopped containers") {
 		t.Errorf("incident %s\n%s", c.Incident, r.stderr)
 	}
@@ -275,15 +275,15 @@ func TestUpVerificationFailureKeepsEvidence(t *testing.T) {
 	if r.code != ExitFail || !strings.Contains(r.stderr, "a post-start verification failed") || strings.Contains(r.stderr, "Apply?") {
 		t.Fatalf("second up: %d\n%s", r.code, r.stderr)
 	}
-	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "exited", images.RuntimeImage)})
-	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "exited", "sha256:x")})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "exited", images.RuntimeImage)})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "exited", "sha256:x")})
 	if r := h.run("status"); !strings.Contains(r.stdout, "Incident: a post-start verification failed") {
 		t.Errorf("status:\n%s", r.stdout)
 	}
 	if r := h.run("down"); r.code != ExitOK {
 		t.Fatal(r.stderr)
 	}
-	if c := h.loadState().Controller; c.Incident != "" || c.Running() {
+	if c := h.loadController(); c.Incident != "" || c.Running() {
 		t.Errorf("after down: %+v", c)
 	}
 	if _, err := os.Stat(c.Incident); err != nil {
@@ -295,7 +295,7 @@ func TestUpVerificationNoMainProcess(t *testing.T) {
 	h := upHost(t)
 	os.RemoveAll(filepath.Join(h.root, "hostfs", "proc", "601"))
 	r := h.run("up")
-	if r.code != ExitFail || !strings.Contains(r.stderr, "warden-proxy") || !strings.Contains(r.stderr, "no child") {
+	if r.code != ExitFail || !strings.Contains(r.stderr, "warden-ws-proxy") || !strings.Contains(r.stderr, "no child") {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}
 }
@@ -326,7 +326,7 @@ func TestUpChecksTheControllerImage(t *testing.T) {
 
 func TestUpRevalidatesWorkspace(t *testing.T) {
 	h := upHost(t)
-	cfgFile := filepath.Join(h.configDir(), "config.json")
+	cfgFile := h.configFile()
 	cfg, _ := os.ReadFile(cfgFile)
 	os.WriteFile(cfgFile, []byte(strings.Replace(string(cfg), `"`+h.ws+`"`, `"`+h.home+`"`, 1)), 0o600)
 	r := h.run("up")
@@ -352,7 +352,7 @@ func TestUpRefusesAWorkspaceHoldingTheBinary(t *testing.T) {
 	if r.code != ExitFail || !strings.Contains(r.stdout+r.stderr, "contains the running warden binary "+exe) || strings.Contains(r.stdout+r.stderr, "Apply?") {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
-	if h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
+	if h.called("compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d") {
 		t.Fatal("started the containers")
 	}
 }
@@ -370,7 +370,12 @@ func TestBeforeInit(t *testing.T) {
 	for _, args := range [][]string{{"up"}, {"down"}, {"status"}, {"status", "--json"}, {"logs", "proxy"}} {
 		h := newHost(t)
 		r := h.run(args...)
-		if r.code != ExitFail || !strings.Contains(r.stdout+r.stderr, "warden init") {
+		// status with no instance prints what warden list prints: none yet.
+		wantCode := ExitFail
+		if len(args) == 1 && args[0] == "status" {
+			wantCode = ExitOK
+		}
+		if r.code != wantCode || !strings.Contains(r.stdout+r.stderr, "warden init") {
 			t.Errorf("%v: %d\n%s", args, r.code, r.stderr)
 		}
 		if len(h.fake.Calls) != 0 {
@@ -386,7 +391,7 @@ func TestDown(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "The agent home and the workspace are kept.") {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}
-	if !h.called("compose", "-p", "warden", "down") {
+	if !h.called("compose", "-p", "warden-ws", "down") {
 		t.Fatal("compose down not run")
 	}
 	for _, c := range h.fake.Calls {
@@ -394,11 +399,11 @@ func TestDown(t *testing.T) {
 			t.Errorf("down removed volumes: %v", c)
 		}
 	}
-	c := h.loadState().Controller
+	c := h.loadController()
 	if c.Running() || c.AppliedCompose == "" {
 		t.Errorf("state after down %+v", c)
 	}
-	if _, err := os.Stat(filepath.Join(h.shareDir(), "agents", "controller")); err != nil {
+	if _, err := os.Stat(filepath.Join(h.shareDir(), "agents", "ws")); err != nil {
 		t.Error("agent home removed")
 	}
 }
@@ -410,12 +415,12 @@ func inspectJSON(id, status, image string) string {
 func TestStatus(t *testing.T) {
 	h := upHost(t)
 	h.run("up")
-	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
-	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(strings.Repeat("3", 64), "exited", "sha256:x")})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-controller"}, dockertest.Response{Stdout: inspectJSON(strings.Repeat("3", 64), "exited", "sha256:x")})
 	r := h.run("status")
 	for _, want := range []string{
-		"Daemon: " + zeroID, "warden-proxy: running", "(started by Warden)",
-		"warden-controller: exited", "NOT started by Warden",
+		"Daemon: " + zeroID, "warden-ws-proxy: running", "(started by Warden)",
+		"warden-ws-controller: exited", "NOT started by Warden",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("status lacks %q:\n%s", want, r.stdout)
@@ -424,7 +429,7 @@ func TestStatus(t *testing.T) {
 	if r.code != ExitOK || strings.Contains(r.stdout, "Claude Code is running") {
 		t.Errorf("code %d; the session note for a controller up didn't start:\n%s", r.code, r.stdout)
 	}
-	r = h.run("status", "--json")
+	r = h.run("status", "--json", "-i", "ws")
 	var rep controller.StatusReport
 	if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil || r.code != ExitOK {
 		t.Fatalf("%v %d\n%s", err, r.code, r.stdout)
@@ -436,15 +441,15 @@ func TestStatus(t *testing.T) {
 
 func TestStatusNotFound(t *testing.T) {
 	h := upHost(t)
-	for _, n := range []string{"warden-proxy", "warden-controller"} {
+	for _, n := range []string{"warden-ws-proxy", "warden-ws-controller"} {
 		h.fake.On([]string{"inspect", "--type", "container", n}, dockertest.Response{ExitCode: 1, Stdout: "[]", Stderr: "Error: No such container: " + n})
 	}
 	r := h.run("status")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "warden-proxy: not found") || strings.Contains(r.stdout, "Claude Code is running") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "warden-ws-proxy: not found") || strings.Contains(r.stdout, "Claude Code is running") {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	// Any other inspect failure fails status.
-	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{ExitCode: 1, Stderr: "permission denied"})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-proxy"}, dockertest.Response{ExitCode: 1, Stderr: "permission denied"})
 	if r := h.run("status"); r.code != ExitFail {
 		t.Fatalf("%d", r.code)
 	}
@@ -452,7 +457,7 @@ func TestStatusNotFound(t *testing.T) {
 
 func TestLogs(t *testing.T) {
 	h := upHost(t)
-	h.fake.On([]string{"logs", "--tail", "5", "warden-proxy"}, dockertest.Response{Stdout: "{\"event\":\"open\"}\n", Stderr: "warn\n"})
+	h.fake.On([]string{"logs", "--tail", "5", "warden-ws-proxy"}, dockertest.Response{Stdout: "{\"event\":\"open\"}\n", Stderr: "warn\n"})
 	r := h.run("logs", "proxy", "-n", "5")
 	if r.code != ExitOK || r.stdout != "{\"event\":\"open\"}\n" || r.stderr != "warn\n" {
 		t.Fatalf("%+v", r)
@@ -461,16 +466,16 @@ func TestLogs(t *testing.T) {
 	// controller's TTY log loses its escape sequences whole; whatever a single
 	// pass leaves (here a nested sequence that becomes an OSC 52) loses its
 	// control characters. The proxy's log keeps its text as it is.
-	h.fake.On([]string{"logs", "--tail", "7", "warden-controller"}, dockertest.Response{
+	h.fake.On([]string{"logs", "--tail", "7", "warden-ws-controller"}, dockertest.Response{
 		Stdout: "\x1b[31mred\x1b[0m line\r\nclip\x1b\x1b\\]52;c;eA==\x07 bell\x07\n"})
 	if r := h.run("logs", "controller", "-n", "7"); r.code != ExitOK || r.stdout != "red line\nclip]52;c;eA== bell\n" {
 		t.Fatalf("%q", r.stdout)
 	}
-	h.fake.On([]string{"logs", "--tail", "8", "warden-proxy"}, dockertest.Response{Stdout: "{\"host\":\"a\"}\n\x1b[2Jx\n", Stderr: "e\x1b]0;t\x07\n"})
+	h.fake.On([]string{"logs", "--tail", "8", "warden-ws-proxy"}, dockertest.Response{Stdout: "{\"host\":\"a\"}\n\x1b[2Jx\n", Stderr: "e\x1b]0;t\x07\n"})
 	if r := h.run("logs", "proxy", "-n", "8"); r.stdout != "{\"host\":\"a\"}\n[2Jx\n" || r.stderr != "e]0;t\n" {
 		t.Fatalf("%q %q", r.stdout, r.stderr)
 	}
-	h.fake.On([]string{"logs", "--tail", "100", "warden-controller"}, dockertest.Response{ExitCode: 1, Stderr: "Error: No such container: warden-controller\n"})
+	h.fake.On([]string{"logs", "--tail", "100", "warden-ws-controller"}, dockertest.Response{ExitCode: 1, Stderr: "Error: No such container: warden-ws-controller\n"})
 	if r := h.run("logs", "controller"); r.code != ExitFail {
 		t.Fatalf("%+v", r)
 	}
@@ -480,7 +485,7 @@ func TestLogs(t *testing.T) {
 // even if the daemon behind it answers with the pinned ID.
 func TestUpRefusesAnotherSocket(t *testing.T) {
 	h := upHost(t)
-	cfgFile := filepath.Join(h.configDir(), "config.json")
+	cfgFile := h.configFile()
 	cfg, _ := os.ReadFile(cfgFile)
 	os.WriteFile(cfgFile, []byte(strings.Replace(string(cfg), `"`+h.sock+`"`, `"/run/other.sock"`, 1)), 0o600)
 	for _, cmd := range [][]string{{"up"}, {"down"}, {"status"}, {"logs", "proxy"}} {
@@ -493,7 +498,7 @@ func TestUpRefusesAnotherSocket(t *testing.T) {
 			t.Errorf("%v: %d\n%s", cmd, r.code, r.stderr)
 		}
 	}
-	if len(h.fake.Calls) > 0 && h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
+	if len(h.fake.Calls) > 0 && h.called("compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d") {
 		t.Error("compose up ran")
 	}
 }
@@ -532,9 +537,9 @@ func TestUpMPTCPUnknownFailsClosed(t *testing.T) {
 func TestStatusSessionNote(t *testing.T) {
 	h := upHost(t)
 	h.run("up")
-	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
-	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
-	if r := h.run("status"); r.code != ExitOK || !strings.HasSuffix(r.stdout, "\n\n"+sessionNote) {
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
+	if r := h.run("status", "-i", "ws"); r.code != ExitOK || !strings.HasSuffix(r.stdout, "\n\n"+sessionNote) {
 		t.Errorf("%d\n%s", r.code, r.stdout)
 	}
 	if r := h.run("status", "--json"); r.code != ExitOK || !strings.Contains(r.stdout, `"session_link": "`+sessionLink+`"`) {
@@ -544,12 +549,12 @@ func TestStatusSessionNote(t *testing.T) {
 		"other ID": inspectJSON(strings.Repeat("3", 64), "running", "sha256:x"),
 		"stopped":  inspectJSON(controllerID, "exited", "sha256:x"),
 	} {
-		h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: ctl})
+		h.fake.On([]string{"inspect", "--type", "container", "warden-ws-controller"}, dockertest.Response{Stdout: ctl})
 		h.fake.Calls = nil
 		if r := h.run("status"); r.code != ExitOK || strings.Contains(r.stdout, "Claude Code is running") || strings.Contains(r.stdout, "Session:") {
 			t.Errorf("%s: %d\n%s", name, r.code, r.stdout)
 		}
-		if h.called("logs", "--tail", "200", "warden-controller") {
+		if h.called("logs", "--tail", "200", "warden-ws-controller") {
 			t.Errorf("%s: status read the log", name)
 		}
 	}
@@ -562,7 +567,7 @@ func TestUpClaudeCodeExited(t *testing.T) {
 	var slept []time.Duration
 	h.envHook = func(e *env) { e.sleep = func(d time.Duration) { slept = append(slept, d) } }
 	h.fake.On([]string{"inspect", "--type", "container", "--format", "{{.State.Running}} {{.State.Pid}}", controllerID}, dockertest.Response{Stdout: "false 0\n"})
-	h.fake.On([]string{"logs", "--tail", "20", "warden-controller"}, dockertest.Response{
+	h.fake.On([]string{"logs", "--tail", "20", "warden-ws-controller"}, dockertest.Response{
 		Stderr: "Error: Workspace not trusted. Please run `claude` in /workspace first\x1b]0;x\x07\n",
 	})
 	r := h.run("up")
@@ -584,14 +589,14 @@ func TestUpClaudeCodeExited(t *testing.T) {
 	if strings.Contains(r.stdout, "Claude Code is running") {
 		t.Error("said it runs")
 	}
-	if !h.called("compose", "-p", "warden", "-f", h.composeFile(), "stop", "-t", "0") {
+	if !h.called("compose", "-p", "warden-ws", "-f", h.composeFile(), "stop", "-t", "0") {
 		t.Error("didn't stop the project")
 	}
 	if len(slept) == 0 || slept[len(slept)-1] != controller.SessionWait {
 		t.Errorf("slept %v, want %v last", slept, controller.SessionWait)
 	}
-	if st := h.loadState(); st.Controller == nil || st.Controller.Incident != "" {
-		t.Fatalf("state %+v", st.Controller)
+	if c := h.loadController(); c == nil || c.Incident != "" {
+		t.Fatalf("record %+v", c)
 	}
 }
 
@@ -600,12 +605,12 @@ func TestUpClaudeCodeExited(t *testing.T) {
 func TestUpIncidentStopFails(t *testing.T) {
 	h := upHost(t)
 	h.proc(701, 700, "claude", os.Getuid(), os.Getgid(), "00000000a80425fb")
-	h.fake.On([]string{"compose", "-p", "warden", "-f", h.composeFile(), "stop", "-t", "0"}, dockertest.Response{ExitCode: 1, Stderr: "daemon busy"})
+	h.fake.On([]string{"compose", "-p", "warden-ws", "-f", h.composeFile(), "stop", "-t", "0"}, dockertest.Response{ExitCode: 1, Stderr: "daemon busy"})
 	r := h.run("up")
-	if r.code != ExitFail || !strings.Contains(r.stderr, "stopping failed") || !strings.Contains(r.stderr, "fix: stop them yourself: docker compose -p warden stop -t 0") {
+	if r.code != ExitFail || !strings.Contains(r.stderr, "stopping failed") || !strings.Contains(r.stderr, "fix: stop them yourself: docker compose -p warden-ws stop -t 0") {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}
-	if c := h.loadState().Controller; c.Incident == "" {
+	if c := h.loadController(); c.Incident == "" {
 		t.Fatal("incident not recorded")
 	}
 }
@@ -624,13 +629,13 @@ func TestUpRunsTheCanaryEachTime(t *testing.T) {
 		}
 	}
 	h.fake.On(checkstest.ArgsLogsC, dockertest.Response{Stdout: h.cn.ProbeOutput(map[string]string{"caps_bnd": "00000000a80425fb"})})
-	ups := countCalls(h, "compose", "-p", "warden", "-f", h.composeFile(), "up", "-d")
+	ups := countCalls(h, "compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d")
 	r := h.run("up")
 	if r.code != ExitFail || !strings.Contains(r.stdout, "fail    canary.caps") || strings.Contains(r.stderr, "Apply?") ||
 		!strings.Contains(r.stderr, "a check failed; nothing was shown or applied") {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
-	if countCalls(h, "compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") != ups {
+	if countCalls(h, "compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d") != ups {
 		t.Fatal("compose up ran after a failing canary")
 	}
 }
@@ -667,21 +672,21 @@ func TestCheckWritesNothing(t *testing.T) {
 // running unverified. up -d can fail part-way (the proxy started, the
 // controller didn't), and the steps after it can fail too.
 func TestUpStopsWhatItStartedOnFailure(t *testing.T) {
-	idArgs := []string{"inspect", "--type", "container", "--format", "{{.Id}}", "warden-proxy", "warden-controller"}
+	idArgs := []string{"inspect", "--type", "container", "--format", "{{.Id}}", "warden-ws-proxy", "warden-ws-controller"}
 	cases := map[string]struct {
 		script func(h *host)
 		want   string
 	}{
 		"up -d fails": {func(h *host) {
-			h.fake.On([]string{"compose", "-p", "warden", "-f", h.composeFile(), "up", "-d"},
+			h.fake.On([]string{"compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d"},
 				dockertest.Response{ExitCode: 1, Stderr: "Error response from daemon: no such image"})
 		}, "no such image"},
 		"up -d does not finish": {func(h *host) {
-			h.fake.On([]string{"compose", "-p", "warden", "-f", h.composeFile(), "up", "-d"},
+			h.fake.On([]string{"compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d"},
 				dockertest.Response{ExitCode: -1, Err: errors.New("docker compose: context deadline exceeded")})
 		}, "context deadline exceeded"},
 		"container IDs unreadable": {func(h *host) {
-			h.fake.On(idArgs, dockertest.Response{ExitCode: 1, Stderr: "Error: No such container: warden-controller"})
+			h.fake.On(idArgs, dockertest.Response{ExitCode: 1, Stderr: "Error: No such container: warden-ws-controller"})
 		}, "No such container"},
 		"container IDs malformed": {func(h *host) {
 			h.fake.On(idArgs, dockertest.Response{Stdout: "abc\n"})
@@ -691,7 +696,7 @@ func TestUpStopsWhatItStartedOnFailure(t *testing.T) {
 		h := upHost(t)
 		c.script(h)
 		r := h.run("up")
-		stop := []string{"compose", "-p", "warden", "-f", h.composeFile(), "stop", "-t", "0"}
+		stop := []string{"compose", "-p", "warden-ws", "-f", h.composeFile(), "stop", "-t", "0"}
 		switch {
 		case r.code != ExitFail:
 			t.Errorf("%s: exit %d", name, r.code)
@@ -704,7 +709,7 @@ func TestUpStopsWhatItStartedOnFailure(t *testing.T) {
 			t.Errorf("%s: claims verification\n%s", name, r.stdout)
 		}
 		// Not an incident: nothing was found wrong with a container.
-		if c := h.loadState().Controller; c != nil && c.Incident != "" {
+		if c := h.loadController(); c != nil && c.Incident != "" {
 			t.Errorf("%s: an incident was recorded", name)
 		}
 	}
@@ -714,11 +719,11 @@ func TestUpStopsWhatItStartedOnFailure(t *testing.T) {
 // the containers themselves.
 func TestUpFailureStopFails(t *testing.T) {
 	h := upHost(t)
-	h.fake.On([]string{"compose", "-p", "warden", "-f", h.composeFile(), "up", "-d"}, dockertest.Response{ExitCode: 1, Stderr: "boom"})
-	h.fake.On([]string{"compose", "-p", "warden", "-f", h.composeFile(), "stop", "-t", "0"}, dockertest.Response{ExitCode: 1, Stderr: "daemon busy"})
+	h.fake.On([]string{"compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d"}, dockertest.Response{ExitCode: 1, Stderr: "boom"})
+	h.fake.On([]string{"compose", "-p", "warden-ws", "-f", h.composeFile(), "stop", "-t", "0"}, dockertest.Response{ExitCode: 1, Stderr: "daemon busy"})
 	r := h.run("up")
 	if r.code != ExitFail || !strings.Contains(r.stderr, "boom") || !strings.Contains(r.stderr, "daemon busy") ||
-		!strings.Contains(r.stderr, "fix: stop them yourself: docker compose -p warden stop -t 0; then run warden down") {
+		!strings.Contains(r.stderr, "fix: stop them yourself: docker compose -p warden-ws stop -t 0; then run warden down") {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}
 }
@@ -744,30 +749,35 @@ func TestDownStatusLogsWithoutAConfig(t *testing.T) {
 		if r := h.run("up"); r.code != ExitOK {
 			t.Fatalf("%s: up: %d\n%s", name, r.code, r.stderr)
 		}
-		fn(filepath.Join(h.configDir(), "config.json"))
-		h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
-		h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
-		h.fake.On([]string{"logs", "--tail", "100", "warden-proxy"}, dockertest.Response{Stdout: "{}\n"})
+		fn(h.configFile())
+		h.fake.On([]string{"inspect", "--type", "container", "warden-ws-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
+		h.fake.On([]string{"inspect", "--type", "container", "warden-ws-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
+		h.fake.On([]string{"logs", "--tail", "100", "warden-ws-proxy"}, dockertest.Response{Stdout: "{}\n"})
 
-		note := "config.json could not be loaded"
-		if r := h.run("status"); r.code != ExitOK || !strings.Contains(r.stdout, "warden-controller: running") || !strings.Contains(r.stderr, note) {
-			t.Errorf("%s: status: %d\n%s%s", name, r.code, r.stdout, r.stderr)
+		note := "ws.json could not be loaded"
+		// Without -i the instance can't be found from the directory: a config
+		// that doesn't load can't prove which workspace is its (fail closed).
+		if r := h.run("status"); name != "removed" && (r.code != ExitFail || !strings.Contains(r.stderr, "-i")) {
+			t.Errorf("%s: status without -i: %d\n%s%s", name, r.code, r.stdout, r.stderr)
 		}
-		if r := h.run("status", "--json"); r.code != ExitOK || !json.Valid([]byte(r.stdout)) {
+		if r := h.run("status", "-i", "ws"); r.code != ExitOK || !strings.Contains(r.stdout, "warden-ws-controller: running") || !strings.Contains(r.stderr, note) {
+			t.Errorf("%s: status: %d\n%s%s%s", name, r.code, r.header, r.stdout, r.stderr)
+		}
+		if r := h.run("status", "--json", "-i", "ws"); r.code != ExitOK || !json.Valid([]byte(r.stdout)) {
 			t.Errorf("%s: status --json: %d, stdout not pure JSON:\n%s", name, r.code, r.stdout)
 		}
-		if r := h.run("logs", "proxy"); r.code != ExitOK || r.stdout != "{}\n" {
+		if r := h.run("logs", "proxy", "--instance", "ws"); r.code != ExitOK || r.stdout != "{}\n" {
 			t.Errorf("%s: logs: %d\n%s%s", name, r.code, r.stdout, r.stderr)
 		}
-		ups := countCalls(h, "compose", "-p", "warden", "-f", h.composeFile(), "up", "-d")
-		if r := h.run("up"); r.code != ExitFail || countCalls(h, "compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") != ups {
+		ups := countCalls(h, "compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d")
+		if r := h.run("up", "-i", "ws"); r.code != ExitFail || countCalls(h, "compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d") != ups {
 			t.Errorf("%s: up ran with a config that doesn't load: %d", name, r.code)
 		}
-		r := h.run("down")
-		if r.code != ExitOK || !h.called("compose", "-p", "warden", "down") || !strings.Contains(r.stderr, note) {
+		r := h.run("down", "-i", "ws")
+		if r.code != ExitOK || !h.called("compose", "-p", "warden-ws", "down") || !strings.Contains(r.stderr, note) {
 			t.Errorf("%s: down: %d\n%s%s", name, r.code, r.stdout, r.stderr)
 		}
-		if h.loadState().Controller.Running() {
+		if h.loadController().Running() {
 			t.Errorf("%s: state still records running containers after down", name)
 		}
 	}
@@ -793,7 +803,7 @@ func TestControllerErrorFixShownOnce(t *testing.T) {
 // listener that answers listen with err (nil: the port is free).
 func (h *host) withPorts(listenErr error) {
 	h.t.Helper()
-	p := filepath.Join(h.configDir(), "config.json")
+	p := h.configFile()
 	b, err := os.ReadFile(p)
 	if err != nil {
 		h.t.Fatal(err)
@@ -835,8 +845,8 @@ func TestUpAndStatusPrintPortURLs(t *testing.T) {
 		t.Errorf("up's port URLs:\n%s", r.stdout)
 	}
 
-	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
-	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-proxy"}, dockertest.Response{Stdout: inspectJSON(proxyID, "running", images.RuntimeImage)})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
 	if r := h.run("status"); r.code != ExitOK || !strings.Contains(r.stdout, "\n\n"+urls) {
 		t.Errorf("status: %d\n%s", r.code, r.stdout)
 	}
@@ -851,7 +861,7 @@ func TestUpAndStatusPrintPortURLs(t *testing.T) {
 	}
 
 	// A proxy that isn't the one up started: its ports aren't Warden's.
-	h.fake.On([]string{"inspect", "--type", "container", "warden-proxy"}, dockertest.Response{Stdout: inspectJSON(strings.Repeat("3", 64), "running", images.RuntimeImage)})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-proxy"}, dockertest.Response{Stdout: inspectJSON(strings.Repeat("3", 64), "running", images.RuntimeImage)})
 	if r := h.run("status"); strings.Contains(r.stdout, "warden.localhost") {
 		t.Errorf("ports printed for another proxy:\n%s", r.stdout)
 	}
@@ -864,7 +874,7 @@ func TestUpStopsWhenAHostPortIsBusy(t *testing.T) {
 	if r.code != ExitFail || !strings.Contains(r.stdout, "host.ports") || !strings.Contains(r.stdout, "in use: 127.0.0.1:3000") {
 		t.Fatalf("up: %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
-	if h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
+	if h.called("compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d") {
 		t.Error("up applied with a busy host port")
 	}
 }
@@ -877,7 +887,7 @@ func TestUpClaudeVersionNotice(t *testing.T) {
 		t.Fatalf("another image: exit %d, lookups %v\n%s", r.code, h.lookups, r.stderr)
 	}
 	sum := images.DockerfileSHA256()
-	refimage.SaveRecord(h.stateDir(), refimage.Record{ImageID: zeroImage, DockerfileSHA256: sum, ClaudeVersion: "2.1.300", ClaudeChannel: "stable", Runtimes: []string{}, BuiltAt: h.now})
+	refimage.SaveRecord(h.instStateDir(), refimage.Record{ImageID: zeroImage, DockerfileSHA256: sum, ClaudeVersion: "2.1.300", ClaudeChannel: "stable", Runtimes: []string{}, BuiltAt: h.now})
 	r := h.run("up")
 	want := "warning: Claude Code 2.1.352 (stable) is available; the image has 2.1.300\n  fix: run warden build, then warden up\n"
 	if r.code != ExitOK || !strings.Contains(r.stderr, want) {

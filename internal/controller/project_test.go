@@ -24,15 +24,28 @@ const (
 
 var testPolicy = compose.Policy{UID: 1000, GID: 1000, Socket: "/var/run/docker.sock", MPTCP: hardening.MPTCPPresent}
 
+func testNames(t testing.TB, inst string) Names {
+	t.Helper()
+	n, err := NamesFor(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 func testParams() Params {
+	names, err := NamesFor("app")
+	if err != nil {
+		panic(err)
+	}
 	return Params{
-		UID: 1000, GID: 1000,
+		Names: names, UID: 1000, GID: 1000,
 		RuntimeImage:      testRuntime,
 		Binary:            "/srv/state/warden/bin/warden-0123",
 		Allow:             []string{"api.anthropic.com", "platform.claude.com"},
 		Image:             testImage,
 		Workspace:         "/srv/repo",
-		AgentHome:         "/srv/share/warden/agents/controller",
+		AgentHome:         "/srv/share/warden/agents/app",
 		RemoteControlName: "warden",
 		MaxSessions:       2,
 		Resources:         hardening.Resources{MemoryMB: 1536, CPUs: 1.5, Pids: 512},
@@ -72,13 +85,13 @@ func TestProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, px := f.Services["controller"], f.Services["proxy"]
-	if c.ContainerName != ControllerName || px.ContainerName != ProxyName || f.Name != ProjectName {
+	if c.ContainerName != "warden-app-controller" || px.ContainerName != "warden-app-proxy" || f.Name != "warden-app" {
 		t.Errorf("names: %s %s %s", f.Name, c.ContainerName, px.ContainerName)
 	}
 	if strings.Join(c.Networks, ",") != "sandbox" || strings.Join(px.Networks, ",") != "sandbox,egress" {
 		t.Errorf("networks: controller %v proxy %v", c.Networks, px.Networks)
 	}
-	if !f.Networks["sandbox"].Internal || f.Networks["sandbox"].Name != SandboxNet || f.Networks["egress"].Internal {
+	if !f.Networks["sandbox"].Internal || f.Networks["sandbox"].Name != "warden-app-sandbox" || f.Networks["egress"].Name != "warden-app-egress" || f.Networks["egress"].Internal {
 		t.Errorf("networks %+v", f.Networks)
 	}
 	if strings.Join(c.Entrypoint, " ") != "claude" || strings.Join(c.Command, " ") != "remote-control --remote-control-session-name-prefix warden --spawn=worktree --capacity 2" || c.Hostname != "warden" || px.Hostname != "" {
@@ -90,7 +103,7 @@ func TestProject(t *testing.T) {
 	}
 	want := []compose.Bind{
 		compose.BindMount("/srv/repo", "/workspace", false),
-		compose.BindMount("/srv/share/warden/agents/controller", "/home/agent", false),
+		compose.BindMount("/srv/share/warden/agents/app", "/home/agent", false),
 	}
 	if !reflect.DeepEqual(c.Volumes, want) {
 		t.Errorf("controller volumes %+v", c.Volumes)
@@ -100,7 +113,7 @@ func TestProject(t *testing.T) {
 			t.Error("the warden binary is mounted into the controller")
 		}
 	}
-	if !reflect.DeepEqual(c.Environment, Environment(ProxyName)) || c.Environment["HTTPS_PROXY"] != "http://warden-proxy:3128" ||
+	if !reflect.DeepEqual(c.Environment, Environment("warden-app-proxy")) || c.Environment["HTTPS_PROXY"] != "http://warden-app-proxy:3128" ||
 		c.Environment["https_proxy"] != c.Environment["HTTPS_PROXY"] {
 		t.Errorf("controller env %v", c.Environment)
 	}
@@ -119,8 +132,8 @@ func TestEnvironmentFixed(t *testing.T) {
 		"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
 		"NODE_USE_ENV_PROXY": "1",
 	}
-	if !reflect.DeepEqual(Environment(ProxyName), want) {
-		t.Fatalf("Environment(ProxyName) = %v", Environment(ProxyName))
+	if !reflect.DeepEqual(Environment("warden-proxy"), want) {
+		t.Fatalf("Environment(warden-proxy) = %v", Environment("warden-proxy"))
 	}
 }
 
@@ -203,7 +216,7 @@ func TestGoldenWithPorts(t *testing.T) {
 		t.Fatalf("generated compose differs from %s (run with -update and review):\n%s", golden, Diff(want, got))
 	}
 	cmd := strings.Join(f.Services["proxy"].Command, " ")
-	if !strings.HasSuffix(cmd, "--forward 3000=warden-controller:3000 --forward 5173=warden-controller:5173") {
+	if !strings.HasSuffix(cmd, "--forward 3000=warden-app-controller:3000 --forward 5173=warden-app-controller:5173") {
 		t.Fatalf("proxy command %q", cmd)
 	}
 	if len(f.Services["controller"].Ports) != 0 {
@@ -245,5 +258,60 @@ func TestAllowAllFlag(t *testing.T) {
 	}
 	if _, err := appliedAllowAll("not json"); err == nil {
 		t.Error("appliedAllowAll accepted a broken file")
+	}
+}
+
+func TestNamesFor(t *testing.T) {
+	n := testNames(t, "app")
+	want := Names{
+		Project: "warden-app", Proxy: "warden-app-proxy", Controller: "warden-app-controller",
+		SandboxNet: "warden-app-sandbox", EgressNet: "warden-app-egress",
+		LoginProject: "warden-app-login", LoginProxy: "warden-app-login-proxy", Login: "warden-app-login",
+		LoginSandboxNet: "warden-app-login-sandbox", LoginEgressNet: "warden-app-login-egress",
+	}
+	if n != want {
+		t.Fatalf("got %+v", n)
+	}
+	for _, bad := range []string{"", "App", "canary", "app-login", "-app", strings.Repeat("a", 25), "a/b"} {
+		if _, err := NamesFor(bad); err == nil {
+			t.Errorf("NamesFor(%q): expected an error", bad)
+		}
+	}
+}
+
+// TestInstancesShareNoName: two instances' compose files, up's and the
+// sign-in's, share no project, container or network name.
+func TestInstancesShareNoName(t *testing.T) {
+	names := func(inst string) []string {
+		p := testParams()
+		p.Names = testNames(t, inst)
+		var out []string
+		for _, build := range []func(Params) (compose.File, error){Project, LoginProject} {
+			f, err := build(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, f.Name)
+			for _, s := range f.Services {
+				out = append(out, s.ContainerName)
+			}
+			for _, n := range f.Networks {
+				out = append(out, n.Name)
+			}
+		}
+		return out
+	}
+	// "app" and "app-x" are the closest pair the rules allow: one name is a
+	// prefix of the other.
+	a, b := names("app"), names("app-x")
+	for _, n := range a {
+		if slices.Contains(b, n) {
+			t.Errorf("both instances use %s", n)
+		}
+	}
+	for _, n := range append(a, b...) {
+		if strings.HasPrefix(n, "warden-canary") {
+			t.Errorf("%s is the canary's", n)
+		}
 	}
 }

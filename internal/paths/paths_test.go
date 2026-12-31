@@ -216,11 +216,13 @@ func TestInstancePaths(t *testing.T) {
 	d := Dirs{Config: "/c/warden", State: "/s/warden", Share: "/d/warden"}.WithInstance("app")
 	for got, want := range map[string]string{
 		d.InstancesConfigDir(): "/c/warden/instances",
-		d.InstanceConfigFile(): "/c/warden/instances/app.json",
+		d.ConfigFile():         "/c/warden/instances/app.json",
 		d.LegacyConfigFile():   "/c/warden/config.json",
 		d.InstancesStateDir():  "/s/warden/instances",
 		d.InstanceStateDir():   "/s/warden/instances/app",
 		d.ControllerFile():     "/s/warden/instances/app/controller.json",
+		d.ComposeDir():         "/s/warden/instances/app/compose",
+		d.IncidentsDir():       "/s/warden/instances/app/incidents",
 		d.StateFile():          "/s/warden/state.json",
 		d.BinDir():             "/s/warden/bin",
 		d.CanaryDir():          "/s/warden/canary",

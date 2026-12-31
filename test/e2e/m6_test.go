@@ -18,18 +18,17 @@ import (
 // verification, check while up and status are not tested live here (option
 // A on PR #32): they need a signed-in agent home.
 
-// wardenPresent lists any of up's or warden login's containers or networks
-// that exist now.
-func wardenPresent(t *testing.T) []string {
+// wardenPresent lists any of the sandbox instance's up or warden login
+// containers or networks that exist now.
+func wardenPresent(t *testing.T, s sandbox) []string {
 	t.Helper()
+	n := names(t, s)
 	r := dockerRunner(t)
 	ctx := context.Background()
 	var found []string
 	for _, args := range [][]string{
-		{"inspect", "--type", "container", "--format", "{{.Name}}", controller.ProxyName, controller.ControllerName,
-			controller.LoginProxyName, controller.LoginName},
-		{"network", "inspect", "--format", "{{.Name}}", controller.SandboxNet, controller.EgressNet,
-			controller.LoginSandboxNet, controller.LoginEgressNet},
+		{"inspect", "--type", "container", "--format", "{{.Name}}", n.Proxy, n.Controller, n.LoginProxy, n.Login},
+		{"network", "inspect", "--format", "{{.Name}}", n.SandboxNet, n.EgressNet, n.LoginSandboxNet, n.LoginEgressNet},
 	} {
 		out, _, _, err := r.Run(ctx, args, nil)
 		if err != nil {
@@ -46,12 +45,13 @@ func wardenPresent(t *testing.T) []string {
 // container or network of either project.
 func upNotSignedIn(t *testing.T, s sandbox) {
 	t.Helper()
-	recordContainer(t, controller.ProxyName)
-	recordContainer(t, controller.ControllerName)
-	recordContainer(t, controller.LoginProxyName)
+	n := names(t, s)
+	recordContainer(t, n.Proxy)
+	recordContainer(t, n.Controller)
+	recordContainer(t, n.LoginProxy)
 	defer func() {
 		s.warden(t, "", "down")
-		if left := wardenPresent(t); len(left) > 0 {
+		if left := wardenPresent(t, s); len(left) > 0 {
 			t.Errorf("left behind after down: %v", left)
 		}
 	}()
@@ -65,9 +65,19 @@ func upNotSignedIn(t *testing.T, s sandbox) {
 		t.Error("up went past the login check")
 	}
 	// The login check's project is removed, and up's was never created.
-	if left := wardenPresent(t); len(left) > 0 {
+	if left := wardenPresent(t, s); len(left) > 0 {
 		t.Errorf("left behind by up: %v", left)
 	}
+}
+
+// names are the sandbox instance's Docker names.
+func names(t *testing.T, s sandbox) controller.Names {
+	t.Helper()
+	n, err := controller.NamesFor(s.inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func TestUpDown(t *testing.T) {
@@ -75,11 +85,12 @@ func TestUpDown(t *testing.T) {
 	if image == "" {
 		t.Skip("SKIP: no CONTROLLER_IMAGE given to scripts/e2e.sh")
 	}
-	// up uses the real project name: never touch a Warden that is up.
-	if found := wardenPresent(t); len(found) > 0 {
-		t.Skipf("SKIP: Warden's containers or networks already exist on this host (%v); run warden down first", found)
-	}
 	s := newSandbox(t)
+	// The instance's name is random, so its Docker names are new: nothing
+	// of another Warden is touched.
+	if found := wardenPresent(t, s); len(found) > 0 {
+		t.Fatalf("instance %s's containers or networks already exist: %v", s.inst, found)
+	}
 	s.initialized(t)
 	s.useImage(t, image)
 	upNotSignedIn(t, s)

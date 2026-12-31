@@ -19,6 +19,7 @@ Written in Go with no third-party dependencies.
 |---|---|---|
 | 1 | `init` / `check` (prerequisites + canary isolation checks), egress proxy with domain allowlist, controller `up` / `down` / `status` / `logs` | In progress |
 | 1b | Runtimes in the controller image (Python, Node.js, Go, Rust), declared ports on `127.0.0.1`, `warden egress` to manage the allowlist | In progress |
+| 1c | One Warden per workspace: instances side by side, `warden list`, `down --all` | In progress |
 | 2 | Direct push with a machine-account token | Not started |
 | 3 | Services: MCP servers and apps, declared ports, per-service egress | Not started |
 | 4 | Approved actions that need secrets, extra egress or another image | Not started |
@@ -55,6 +56,7 @@ Warden runs on Linux (amd64 or arm64) with Docker installed. Run it as your norm
 as root.
 
 ```
+cd ~/code/app              # the repository the agent may change
 ./warden init              # asks a few questions, writes the config, runs every check, pins the daemon
 ./warden check             # runs the checks again; changes nothing
 ./warden login             # signs Claude Code in to your Claude account (first run)
@@ -63,14 +65,42 @@ as root.
 ./warden egress list       # the hosts the agent may reach; see "Allowed hosts"
 ./warden logs controller   # or proxy; -n N for the last N lines
 ./warden down
+./warden list              # every instance and whether it runs; works from any folder
 ```
 
 On a terminal, `init` asks for the workspace, extra allowed domains (several per line), whether
 to open egress, resource limits, the Remote Control name and the runtimes to add. It reuses
 Warden's last reference image build when the runtimes match, and otherwise builds it, which
 needs `docker buildx`; declining the build ends `init` with nothing written. To use another
-image, edit `controller.image` afterwards. The config goes to
-`~/.config/warden/config.json` and the state to `~/.local/state/warden/`.
+image, edit `controller.image` afterwards.
+
+### One Warden per workspace
+
+Each workspace gets its own **instance**: its own config, agent home, Claude login, Remote
+Control server and containers, so several sandboxes can run side by side. `init` in a folder
+with no instance sets up a new one and asks for its name. The default is the folder's name. A
+name has lowercase letters, digits and `-`, at most 24 characters; `canary` and names ending in
+`-login` are reserved. An instance named `app` has:
+
+- its config in `~/.config/warden/instances/app.json`;
+- its state in `~/.local/state/warden/instances/app/`;
+- its agent home in `~/.local/share/warden/agents/app/`;
+- the containers `warden-app-proxy` and `warden-app-controller`.
+
+The daemon pin is shared by all instances.
+
+Every command finds its instance from the folder you run it in (the workspace or any folder
+inside it), or from `-i <name>`. Its first line names the instance:
+`Instance app (/home/you/code/app)`. Two instances can't share a workspace, and one's workspace
+can't be inside the other's. A host port can be published by one instance only.
+`./warden down --all` stops every instance.
+
+A setup from before instances has a single `~/.config/warden/config.json`. Every command refuses
+it and prints the steps to start over:
+
+1. `docker compose -p warden down`;
+2. move `config.json` aside;
+3. run `warden init` in the workspace, then `warden login`.
 
 ### First run: sign in to Claude
 
@@ -114,8 +144,8 @@ By default the agent reaches only the Anthropic hosts (`api.anthropic.com`,
 ./warden egress reset                         # back to the Anthropic hosts only, egress closed
 ```
 
-Each change shows the new `config.json` with a diff and asks y/N. It takes effect at the next
-`./warden up`, which shows the diff and asks before applying it. Warden writes `config.json` in its
+Each change shows the instance's new config with a diff and asks y/N. It takes effect at the next
+`./warden up`, which shows the diff and asks before applying it. Warden writes the config in its
 own format, so comments and key order you added by hand are not kept. The Anthropic hosts can't
 be removed.
 
@@ -127,8 +157,8 @@ warns, `status` says `EGRESS OPEN`, and `check` warns.
 
 ## Ports
 
-To open a page the agent serves, such as a dev server, declare its port in
-`~/.config/warden/config.json`:
+To open a page the agent serves, such as a dev server, declare its port in the instance's
+config, `~/.config/warden/instances/<name>.json`:
 
 ```json
 "controller": {

@@ -53,13 +53,8 @@ func (d Dirs) WithInstance(name string) Dirs { d.Instance = name; return d }
 // InstancesConfigDir holds one config file per instance.
 func (d Dirs) InstancesConfigDir() string { return filepath.Join(d.Config, "instances") }
 
-// ConfigFile is config.json in the config directory.
-func (d Dirs) ConfigFile() string { return filepath.Join(d.Config, "config.json") }
-
-// InstanceConfigFile is the instance's config: instances/<name>.json.
-func (d Dirs) InstanceConfigFile() string {
-	return filepath.Join(d.InstancesConfigDir(), d.Instance+".json")
-}
+// ConfigFile is the instance's config: instances/<name>.json.
+func (d Dirs) ConfigFile() string { return filepath.Join(d.InstancesConfigDir(), d.Instance+".json") }
 
 // LegacyConfigFile is phase 1's single config.json. Its presence without
 // InstancesConfigDir marks an old setup, which every command refuses.
@@ -79,11 +74,12 @@ func (d Dirs) ControllerFile() string { return filepath.Join(d.InstanceStateDir(
 // by every instance.
 func (d Dirs) StateFile() string { return filepath.Join(d.State, "state.json") }
 
-// ComposeDir holds generated compose files.
-func (d Dirs) ComposeDir() string { return filepath.Join(d.State, "compose") }
+// ComposeDir holds the instance's generated compose files.
+func (d Dirs) ComposeDir() string { return filepath.Join(d.InstanceStateDir(), "compose") }
 
-// IncidentsDir holds the evidence of failed post-start verifications.
-func (d Dirs) IncidentsDir() string { return filepath.Join(d.State, "incidents") }
+// IncidentsDir holds the evidence of the instance's failed post-start
+// verifications.
+func (d Dirs) IncidentsDir() string { return filepath.Join(d.InstanceStateDir(), "incidents") }
 
 // DockerConfigDir is the empty DOCKER_CONFIG Warden passes to the docker CLI.
 func (d Dirs) DockerConfigDir() string { return filepath.Join(d.State, "docker-config") }

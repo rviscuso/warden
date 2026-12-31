@@ -48,7 +48,7 @@ func hardenedTree(uid, gid int) map[int]string {
 func TestVerifyHardened(t *testing.T) {
 	root := t.TempDir()
 	fakeProc(t, root, hardenedTree(1000, 1000))
-	done, err := verifyProcesses(root, ControllerName, 500, 1000, 1000)
+	done, err := verifyProcesses(root, "warden-app-controller", 500, 1000, 1000)
 	if !done || err != nil {
 		t.Fatalf("done %v err %v", done, err)
 	}
@@ -96,7 +96,7 @@ func TestVerifyFails(t *testing.T) {
 		m := hardenedTree(1000, 1000)
 		c.edit(m)
 		fakeProc(t, root, m)
-		done, err := verifyProcesses(root, ControllerName, 500, 1000, 1000)
+		done, err := verifyProcesses(root, "warden-app-controller", 500, 1000, 1000)
 		if !done || err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: done %v err %v, want an error containing %q", name, done, err, c.want)
 		}
@@ -111,7 +111,7 @@ func TestVerifyWaitsForChild(t *testing.T) {
 	delete(m, 501)
 	delete(m, 502)
 	fakeProc(t, root, m)
-	done, err := verifyProcesses(root, ProxyName, 500, 1000, 1000)
+	done, err := verifyProcesses(root, "warden-app-proxy", 500, 1000, 1000)
 	if done || err == nil {
 		t.Fatalf("done %v err %v", done, err)
 	}
@@ -124,7 +124,7 @@ func TestProcessNameIsSafe(t *testing.T) {
 	m := hardenedTree(1000, 1000)
 	m[501] = procStatus("a\x1b]0;t\x07b", 500, 0, 0, zeroCaps, zeroCaps, 1)
 	fakeProc(t, root, m)
-	_, err := verifyProcesses(root, ControllerName, 500, 1000, 1000)
+	_, err := verifyProcesses(root, "warden-app-controller", 500, 1000, 1000)
 	if err == nil || !strings.Contains(err.Error(), "a]0;tb") || strings.ContainsAny(err.Error(), "\x1b\x07") {
 		t.Fatalf("got %q", err)
 	}
@@ -140,14 +140,14 @@ func TestVerifyEveryChild(t *testing.T) {
 	m := hardenedTree(1000, 1000)
 	m[503] = procStatus("sleep", 500, 1000, 1000, zeroCaps, zeroCaps, 1) // an orphan, re-parented
 	fakeProc(t, root, m)
-	if done, err := verifyProcesses(root, ControllerName, 500, 1000, 1000); !done || err != nil {
+	if done, err := verifyProcesses(root, "warden-app-controller", 500, 1000, 1000); !done || err != nil {
 		t.Fatalf("hardened orphan: done %v err %v", done, err)
 	}
 
 	root = t.TempDir()
 	m[503] = procStatus("sleep", 500, 0, 0, "00000000a80425fb", zeroCaps, 0)
 	fakeProc(t, root, m)
-	done, err := verifyProcesses(root, ControllerName, 500, 1000, 1000)
+	done, err := verifyProcesses(root, "warden-app-controller", 500, 1000, 1000)
 	if !done || err == nil {
 		t.Fatalf("unhardened orphan: done %v err %v", done, err)
 	}

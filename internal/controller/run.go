@@ -34,9 +34,6 @@ var (
 	ChildPoll      = 200 * time.Millisecond
 )
 
-// AgentName is the controller's agent home under <share>/agents/.
-const AgentName = "controller"
-
 // Env is everything up, down, status and logs touch.
 type Env struct {
 	Ctx            context.Context
@@ -95,34 +92,33 @@ func Fix(err error) string {
 // session is an opened Warden: config, state and a runner for the pinned
 // daemon, with the pin checked.
 type session struct {
-	env Env
-	cfg *config.Config
-	st  *state.State
-	r   docker.Runner
+	env   Env
+	cfg   *config.Config
+	st    *state.State
+	names Names             // the instance's Docker names
+	ctrl  *state.Controller // the instance's controller record; nil: none
+	r     docker.Runner
 }
 
 const runInit = "run warden init"
 
-// open loads config and state and checks the daemon pin. Every command
-// here starts with it: a different daemon's containers mean nothing.
+// open loads the instance's config and controller record, and the state,
+// and checks the daemon pin. Every command here starts with it: a
+// different daemon's containers mean nothing.
 //
 // needConfig is true for up, which builds the sandbox from the config. down,
 // status and logs work from state alone (the pinned socket and the recorded
 // containers), so a config that doesn't load must not stop them: a typo in
-// config.json would otherwise leave no way to stop the sandbox with Warden.
+// the config would otherwise leave no way to stop the sandbox with Warden.
 // They say so on stderr and go on with session.cfg nil. A config that does
 // load is still held to the pin: its socket must be the pinned one.
 func open(env Env, needConfig bool) (*session, error) {
-	if env.Ctx == nil {
-		env.Ctx = context.Background()
+	names, err := NamesFor(env.Dirs.Instance)
+	if err != nil {
+		return nil, fmt.Errorf("no instance chosen: %w", err)
 	}
-	for _, d := range []string{env.Dirs.Config, env.Dirs.State, env.Dirs.Share} { // docker-config: the runner's
-		if err := paths.CheckDir(d, env.UID); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, fail(runInit, "%s does not exist", d)
-			}
-			return nil, err
-		}
+	if err := checkDirs(env, env.Dirs.InstanceStateDir()); err != nil {
+		return nil, err
 	}
 	cfgFile := env.Dirs.ConfigFile()
 	cfg, err := config.Load(cfgFile)
@@ -132,6 +128,38 @@ func open(env Env, needConfig bool) (*session, error) {
 		}
 		cfg = nil
 		fmt.Fprintf(env.Stderr, "note: %s could not be loaded (%s); using the pinned daemon from Warden's state\n", cfgFile, firstLine(err))
+	}
+	ctrl, err := state.LoadController(env.Dirs.ControllerFile())
+	if err != nil {
+		return nil, fail("inspect "+paths.ShellQuote(env.Dirs.ControllerFile()), "%v", err)
+	}
+	s, err := openPinned(env, cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.names, s.ctrl = names, ctrl
+	return s, nil
+}
+
+// checkDirs requires Warden's directories, and extra, to exist as private
+// directories of the user.
+func checkDirs(env Env, extra ...string) error {
+	for _, d := range append([]string{env.Dirs.Config, env.Dirs.State, env.Dirs.Share}, extra...) { // docker-config: the runner's
+		if err := paths.CheckDir(d, env.UID); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return fail(runInit, "%s does not exist", d)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// openPinned loads the state and checks the daemon pin, with no instance:
+// what warden list needs. cfg, if not nil, must name the pinned socket.
+func openPinned(env Env, cfg *config.Config) (*session, error) {
+	if env.Ctx == nil {
+		env.Ctx = context.Background()
 	}
 	st, err := state.Load(env.Dirs.StateFile())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -201,7 +229,10 @@ func firstArgs(a []string, n int) []string {
 	return a
 }
 
-func (s *session) save() error { return state.Save(s.env.Dirs.StateFile(), s.st) }
+// saveController writes the instance's controller record.
+func (s *session) saveController() error {
+	return state.SaveController(s.env.Dirs.ControllerFile(), s.ctrl)
+}
 
 // ensurePrivateDir creates dir (0700) if missing, and requires it to be a
 // private directory of uid. Never repairs an existing one.
@@ -266,8 +297,8 @@ func Up(env Env) error {
 	if err != nil {
 		return err
 	}
-	if c := s.st.Controller; c != nil && c.Incident != "" {
-		return fail("inspect the stopped containers (docker inspect warden-proxy warden-controller) and "+c.Incident+", then run warden down",
+	if c := s.ctrl; c != nil && c.Incident != "" {
+		return fail("inspect the stopped containers (docker inspect "+s.names.Proxy+" "+s.names.Controller+") and "+c.Incident+", then run warden down",
 			"a post-start verification failed; its stopped containers are kept as evidence")
 	}
 	env, cfg := s.env, s.cfg
@@ -294,8 +325,8 @@ func Up(env Env) error {
 	// applied, showing just that diff. The first up, and an up with
 	// nothing changed, apply without a question.
 	prev := ""
-	if s.st.Controller != nil {
-		prev = s.st.Controller.AppliedCompose
+	if s.ctrl != nil {
+		prev = s.ctrl.AppliedCompose
 	}
 	changed := prev != "" && prev != string(b)
 	switch {
@@ -337,7 +368,7 @@ func Up(env Env) error {
 	// From here until verification has run, a failure must not leave what
 	// up -d started running: abort stops it (fail closed). up -d itself can
 	// fail part-way, with the proxy up and the controller not.
-	if _, err := s.docker(ctx, "compose", "-p", ProjectName, "-f", file, "up", "-d"); err != nil {
+	if _, err := s.docker(ctx, "compose", "-p", s.names.Project, "-f", file, "up", "-d"); err != nil {
 		return s.abort(file, err)
 	}
 	ids, err := s.containerIDs()
@@ -345,12 +376,12 @@ func Up(env Env) error {
 		return s.abort(file, err)
 	}
 	c := &state.Controller{AppliedCompose: string(b), AppliedAt: env.Now().UTC(), ProxyID: ids[0], ControllerID: ids[1]}
-	s.st.Controller = c
-	if err := s.save(); err != nil {
+	s.ctrl = c
+	if err := s.saveController(); err != nil {
 		return s.abort(file, err)
 	}
 
-	for _, name := range []string{ProxyName, ControllerName} {
+	for _, name := range []string{s.names.Proxy, s.names.Controller} {
 		if verr := s.verify(name); verr != nil {
 			if env.Ctx.Err() != nil {
 				// The docker calls failed because of the interrupt: nothing was
@@ -360,7 +391,7 @@ func Up(env Env) error {
 			return s.incident(ctx, file, verr)
 		}
 	}
-	fmt.Fprintln(env.Stdout, "Verified warden-proxy and warden-controller: your UID and GID, no capabilities, no new privileges.")
+	fmt.Fprintf(env.Stdout, "Verified %s and %s: your UID and GID, no capabilities, no new privileges.\n", s.names.Proxy, s.names.Controller)
 	ports, err := appliedPorts(c.AppliedCompose)
 	if err != nil {
 		return err
@@ -383,8 +414,8 @@ func (s *session) abort(file string, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.env.Ctx), ComposeTimeout)
 	defer cancel()
 	fmt.Fprintf(s.env.Stderr, "%v\nStopping what was started: it has not been verified.\n", cause)
-	if _, err := s.docker(ctx, "compose", "-p", ProjectName, "-f", file, "stop", "-t", "0"); err != nil {
-		return fail("stop them yourself: docker compose -p warden stop -t 0; then run warden down",
+	if _, err := s.docker(ctx, "compose", "-p", s.names.Project, "-f", file, "stop", "-t", "0"); err != nil {
+		return fail("stop them yourself: docker compose -p "+s.names.Project+" stop -t 0; then run warden down",
 			"up failed before verification (%v), and stopping what it started failed too: %v", cause, err)
 	}
 	return fail("run warden down to remove the stopped containers, then warden up again",
@@ -422,7 +453,7 @@ func (s *session) prepare() (Params, hardening.MPTCP, error) {
 	}
 	res := cfg.Controller.Resources
 	return Params{
-		UID: env.UID, GID: env.GID,
+		Names: s.names, UID: env.UID, GID: env.GID,
 		RuntimeImage: images.RuntimeImage, Binary: bin, Allow: cfg.Egress.Allow,
 		Image: cfg.Controller.Image, Workspace: ws, AgentHome: home,
 		RemoteControlName: cfg.Controller.RemoteControlName,
@@ -434,10 +465,10 @@ func (s *session) prepare() (Params, hardening.MPTCP, error) {
 	}, mptcp, nil
 }
 
-// agentHome creates <share>/agents/controller (and agents/), 0700, or
+// agentHome creates <share>/agents/<instance> (and agents/), 0700, or
 // requires the existing ones to be private directories of uid.
 func agentHome(d paths.Dirs, uid int) (string, error) {
-	home, err := d.AgentHome(AgentName)
+	home, err := d.AgentHome(d.Instance)
 	if err != nil {
 		return "", err
 	}
@@ -453,7 +484,7 @@ var fullID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // containerIDs returns the proxy's and the controller's full IDs.
 func (s *session) containerIDs() ([2]string, error) {
-	out, err := s.docker(s.env.Ctx, "inspect", "--type", "container", "--format", "{{.Id}}", ProxyName, ControllerName)
+	out, err := s.docker(s.env.Ctx, "inspect", "--type", "container", "--format", "{{.Id}}", s.names.Proxy, s.names.Controller)
 	if err != nil {
 		return [2]string{}, err
 	}
@@ -514,17 +545,17 @@ func Down(env Env) error {
 	}
 	ctx, cancel := context.WithTimeout(s.env.Ctx, ComposeTimeout)
 	defer cancel()
-	if _, err := s.docker(ctx, "compose", "-p", ProjectName, "down"); err != nil {
+	if _, err := s.docker(ctx, "compose", "-p", s.names.Project, "down"); err != nil {
 		return err
 	}
-	if c := s.st.Controller; c != nil {
+	if c := s.ctrl; c != nil {
 		c.ProxyID, c.ControllerID = "", ""
 		c.Incident = ""
-		if err := s.save(); err != nil {
+		if err := s.saveController(); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintln(env.Stdout, "Stopped and removed warden-proxy and warden-controller. The agent home and the workspace are kept.")
+	fmt.Fprintf(env.Stdout, "Stopped and removed %s and %s. The agent home and the workspace are kept.\n", s.names.Proxy, s.names.Controller)
 	return nil
 }
 
@@ -563,17 +594,17 @@ func Status(env Env, jsonOut bool) error {
 	}
 	var rep StatusReport
 	rep.Daemon.ID, rep.Daemon.Socket = s.st.Daemon.ID, s.st.Daemon.Socket
-	c := s.st.Controller
+	c := s.ctrl
 	if c != nil {
 		rep.Incident = c.Incident
 	}
-	for _, name := range []string{ProxyName, ControllerName} {
+	for _, name := range []string{s.names.Proxy, s.names.Controller} {
 		cs, err := s.inspect(name)
 		if err != nil {
 			return err
 		}
 		if c != nil && cs.ID != "" {
-			cs.Recorded = (name == ProxyName && cs.ID == c.ProxyID) || (name == ControllerName && cs.ID == c.ControllerID)
+			cs.Recorded = (name == s.names.Proxy && cs.ID == c.ProxyID) || (name == s.names.Controller && cs.ID == c.ControllerID)
 		}
 		rep.Containers = append(rep.Containers, cs)
 	}
@@ -653,14 +684,14 @@ func (s *session) inspect(name string) (ContainerStatus, error) {
 
 // Logs prints the last n lines of the proxy's or the controller's log.
 func Logs(env Env, which string, n int) error {
-	name := map[string]string{"proxy": ProxyName, "controller": ControllerName}[which]
-	if name == "" || n <= 0 {
+	if (which != "proxy" && which != "controller") || n <= 0 {
 		return fmt.Errorf("logs: bad arguments %q %d", which, n)
 	}
 	s, err := open(env, false)
 	if err != nil {
 		return err
 	}
+	name := map[string]string{"proxy": s.names.Proxy, "controller": s.names.Controller}[which]
 	out, errOut, code, err := s.r.Run(s.env.Ctx, []string{"logs", "--tail", strconv.Itoa(n), name}, nil)
 	if err != nil {
 		return err
@@ -670,7 +701,7 @@ func Logs(env Env, which string, n int) error {
 	// sequences the agent printed: they are removed whole first, so what termsafe then drops
 	// is only what was left over, not the ESC of every colour code.
 	text := string(out)
-	if name == ControllerName {
+	if name == s.names.Controller {
 		text = StripTerminal(strings.ReplaceAll(text, "\r\n", "\n")) // as from a terminal: CR LF
 	}
 	io.WriteString(env.Stdout, termsafe.String(text))
@@ -686,9 +717,9 @@ func Logs(env Env, which string, n int) error {
 // docker inspect of both as evidence, record the incident so up refuses
 // until down, and report.
 func (s *session) incident(ctx context.Context, file string, verr error) error {
-	env, c := s.env, s.st.Controller
+	env, c := s.env, s.ctrl
 	fmt.Fprintf(env.Stderr, "%v\nStopping both containers now; they are kept for inspection.\n", verr)
-	_, stopErr := s.docker(ctx, "compose", "-p", ProjectName, "-f", file, "stop", "-t", "0")
+	_, stopErr := s.docker(ctx, "compose", "-p", s.names.Project, "-f", file, "stop", "-t", "0")
 
 	now := env.Now().UTC()
 	evidence := struct {
@@ -701,7 +732,7 @@ func (s *session) incident(ctx context.Context, file string, verr error) error {
 	if stopErr != nil {
 		evidence.StopError = stopErr.Error()
 	}
-	if out, err := s.docker(ctx, "inspect", "--type", "container", ProxyName, ControllerName); err != nil {
+	if out, err := s.docker(ctx, "inspect", "--type", "container", s.names.Proxy, s.names.Controller); err != nil {
 		evidence.InspectErr = err.Error()
 	} else if json.Valid(out) {
 		evidence.Inspect = out
@@ -720,14 +751,14 @@ func (s *session) incident(ctx context.Context, file string, verr error) error {
 		return fmt.Errorf("%v; and the evidence couldn't be saved: %w", verr, err)
 	}
 	c.Incident = path
-	if err := s.save(); err != nil {
+	if err := s.saveController(); err != nil {
 		return err
 	}
 	fmt.Fprintf(env.Stderr, "Evidence: %s\n", path)
 	if stopErr != nil {
-		return fail("stop them yourself: docker compose -p warden stop -t 0; then inspect them and "+path+", then run warden down",
+		return fail("stop them yourself: docker compose -p "+s.names.Project+" stop -t 0; then inspect them and "+path+", then run warden down",
 			"%v; and stopping failed: %v", verr, stopErr)
 	}
-	return fail("inspect the stopped containers (docker inspect warden-proxy warden-controller) and "+path+", then run warden down",
+	return fail("inspect the stopped containers (docker inspect "+s.names.Proxy+" "+s.names.Controller+") and "+path+", then run warden down",
 		"%v", verr)
 }

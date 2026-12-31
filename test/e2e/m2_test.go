@@ -35,7 +35,7 @@ func TestVersionIsTheTestedCommit(t *testing.T) {
 func TestInitWithoutConfig(t *testing.T) {
 	s := newSandbox(t)
 	out, errOut, code := s.warden(t, "", "init")
-	if code != 1 || !strings.Contains(errOut, "no config at "+s.configFile()) {
+	if code != 1 || !strings.Contains(errOut, "belongs at "+s.configFile()) {
 		t.Fatalf("exit %d\n%s", code, errOut)
 	}
 	if _, err := config.Parse([]byte(out)); err != nil {

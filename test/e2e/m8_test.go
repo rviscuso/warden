@@ -127,7 +127,7 @@ func TestRuntimesBuild(t *testing.T) {
 	// The workspace, no domains, egress closed, defaults, then y for each
 	// chosen runtime, n for each registry (nothing here needs one), y to
 	// build. The sandbox has no record, so init builds.
-	answers := []string{s.ws, "", "", "", "", "", ""}
+	answers := []string{s.ws, "", "", "", "", "", "", ""} // the workspace, the instance name, then defaults
 	var chosen []string
 	for _, r := range images.Catalog {
 		if r.Requires != "" && !slices.Contains(chosen, r.Requires) {
@@ -160,7 +160,7 @@ func TestRuntimesBuild(t *testing.T) {
 	if !before[built] {
 		t.Cleanup(func() { removeImage(t, built) })
 	}
-	rec, err := refimage.LoadRecord(s.state + "/warden")
+	rec, err := refimage.LoadRecord(s.instState())
 	if err != nil || rec == nil || rec.ImageID != built || !slices.Equal(rec.Runtimes, names) {
 		t.Fatalf("record %+v %v, want runtimes %v", rec, err, names)
 	}

@@ -57,9 +57,6 @@ func TestPortsLive(t *testing.T) {
 	if image == "" {
 		t.Skip("SKIP: no CONTROLLER_IMAGE given to scripts/e2e.sh")
 	}
-	if found := wardenPresent(t); len(found) > 0 {
-		t.Skipf("SKIP: Warden's containers or networks already exist on this host (%v); run warden down first", found)
-	}
 	s := newSandbox(t)
 	s.initialized(t)
 	s.useImage(t, image)

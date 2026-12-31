@@ -148,3 +148,36 @@ them itself.
   instances, one failing and the others still stopped.
 - Live: two instances up at once, each verified, `check` passing for both, `down` of one leaving
   the other running.
+
+## Implementation notes
+
+Choices made in the code where this file is silent (PR #34). Each is open to review.
+
+- **The `Instance <name> (<workspace>)` line goes to stderr**, so `--json` output on stdout stays
+  pure JSON. For a new instance, guided `init` prints it after the name question, the first
+  moment the name is known.
+- **`workspace.unique`**, a new check after `workspace.git`: no other instance's workspace is
+  this one, inside it or contains it. Hand-edited configs can break the rule after `init`
+  checked it. Another instance's config that doesn't load fails it too: its workspace can't be
+  proven apart (fail closed).
+- **Finding the instance from the directory fails closed** while any instance's config doesn't
+  load: that instance's workspace might hold the directory. The error names `-i`. With
+  `-i <name>`, `down`, `status` and `logs` still work for an instance whose config doesn't load,
+  as in phase 1. They also work for one whose config was deleted while its state directory
+  remains.
+- **`status` prints the list** only when no instance holds the directory and none was chosen.
+  `status --json` never does: it fails as before, so its output keeps one shape.
+- **Re-pinning drops every instance's controller record**, as phase 1's re-pin dropped the one
+  record: the containers they name belong to the old daemon.
+- **`host.shared-mounts`** treats every instance's recorded containers as Warden's own. Each
+  controller may mount only its own instance's workspace and agent home; each proxy, only a
+  verified binary copy. Anything else is a finding.
+- **The sign-in project's compose file** is `instances/<name>/compose/login.json`, next to
+  up's `warden.json`.
+- **Guided `init` creates the instance's state directory once the name is given**, so the image
+  step can keep its reference build record there. If `init` stops after that (EOF, a declined
+  build), the empty directory stays; it holds nothing.
+- **`warden init` without a terminal** prints where the new config belongs: `-i`'s name if
+  given, else the current folder's name made valid, else `<instance name>`.
+- **The live tests** use a random instance name (`e2e-<8 hex>`) for every sandbox, so they never
+  share Docker names with an instance on the host.

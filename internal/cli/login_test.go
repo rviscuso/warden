@@ -21,7 +21,7 @@ func loginHost(t *testing.T) *host {
 	h.signedIn(false)
 	h.fake.On(h.loginArgs(true, "auth", "login"), dockertest.Response{Stdout: "Opening https://claude.ai/oauth/x\n", Do: func([]byte) { h.signedIn(true) }})
 	h.fake.On(h.loginArgs(true, serverArgs...), dockertest.Response{ExitCode: 130})
-	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{ExitCode: 1, Stdout: "[]", Stderr: "Error: No such container: warden-controller"})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-controller"}, dockertest.Response{ExitCode: 1, Stdout: "[]", Stderr: "Error: No such container: warden-ws-controller"})
 	return h
 }
 
@@ -43,7 +43,7 @@ func TestLogin(t *testing.T) {
 	if strings.Count(r.stdout, controller.TerminalReset) != 2 || !strings.Contains(r.stdout, "Opening https://claude.ai/oauth/x\n") {
 		t.Errorf("stdout %q", r.stdout)
 	}
-	if !h.called("compose", "-p", "warden-login", "down") {
+	if !h.called("compose", "-p", "warden-ws-login", "down") {
 		t.Error("the sign-in project was not removed")
 	}
 	// The checks ran first: the canary among them.
@@ -51,7 +51,7 @@ func TestLogin(t *testing.T) {
 		t.Error("the canary didn't run")
 	}
 	// Nothing of warden's own project was started.
-	if h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
+	if h.called("compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d") {
 		t.Error("login started warden's project")
 	}
 }
@@ -68,14 +68,14 @@ func TestLoginStillNotSignedIn(t *testing.T) {
 	if h.called(h.loginArgs(true, serverArgs...)...) {
 		t.Error("ran the server without a login")
 	}
-	if !h.called("compose", "-p", "warden-login", "down") {
+	if !h.called("compose", "-p", "warden-ws-login", "down") {
 		t.Error("the sign-in project was not removed")
 	}
 }
 
 func TestLoginRefusesWhileControllerRuns(t *testing.T) {
 	h := loginHost(t)
-	h.fake.On([]string{"inspect", "--type", "container", "warden-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
+	h.fake.On([]string{"inspect", "--type", "container", "warden-ws-controller"}, dockertest.Response{Stdout: inspectJSON(controllerID, "running", "sha256:x")})
 	r := h.run("login")
 	if r.code != ExitFail || !strings.Contains(r.stderr, "fix: run warden down first") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -107,10 +107,10 @@ func TestUpNotSignedIn(t *testing.T) {
 	if r.code != ExitFail || !strings.Contains(r.stderr, "Claude Code isn't signed in to Claude") || !strings.Contains(r.stderr, "fix: run warden login") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
-	if strings.Contains(r.stdout, "First up: applying") || h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
+	if strings.Contains(r.stdout, "First up: applying") || h.called("compose", "-p", "warden-ws", "-f", h.composeFile(), "up", "-d") {
 		t.Error("showed or applied the project")
 	}
-	if !h.called("compose", "-p", "warden-login", "down") {
+	if !h.called("compose", "-p", "warden-ws-login", "down") {
 		t.Error("the sign-in project was not removed")
 	}
 }
