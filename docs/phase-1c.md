@@ -31,7 +31,11 @@ Remote Control server and Docker names.
 ## Instances
 
 - **Name**: `^[a-z0-9][a-z0-9-]{0,23}$`, unique. It becomes part of Docker names, which is why it is
-  short and lowercase.
+  short and lowercase. Two names are reserved (decided in review): `canary`, whose names would be
+  the canary's own (`warden-canary`, `warden-canary-proxy`, …), and any name ending in `-login`,
+  since instance `app`'s sign-in project is `warden-app-login`, which would be instance
+  `app-login`'s project (and its proxy and networks would clash the same way). `init` refuses
+  them and says why.
 - **One instance per workspace.** Two instances may not have the same workspace, and neither's
   workspace may be inside the other's (resolved paths): one agent could otherwise write the other's
   workspace, and `host.shared-mounts` would see the other instance's controller as a finding.
@@ -132,7 +136,7 @@ them itself.
 
 ## Tests
 
-- Name rules; overlapping and equal workspaces refused; the instance found from a subdirectory,
+- Name rules, the reserved names included; overlapping and equal workspaces refused; the instance found from a subdirectory,
   through a symlink, by `-i`, and not found (with the list); nothing read from the workspace.
 - Docker names, networks and the login project per instance; two instances' compose files share
   no name; the golden file per instance.
