@@ -131,7 +131,7 @@ USER 65534:65534
 - Warden generates the runtime part from fixed fragments compiled into the binary, in a fixed
   order, and appends it to the embedded reference Dockerfile. The result goes into a fresh
   `<state>/build/<random>/context/` holding only that file, as the reference build does. The same
-  build rules apply: `docker buildx build --progress=plain --iidfile …`, the build's own empty
+  build rules apply: `docker buildx build --progress=plain --build-arg CLAUDE_VERSION=… --iidfile …`, the build's own empty
   Docker config, output streamed through `termsafe`, 20 minutes, directory always removed.
 - If the user chooses no runtime, Warden builds the reference Dockerfile alone, exactly as today.
 - The build record (`<state>/reference-image.json`) gains `runtimes: ["python", "node", …]`, and

@@ -181,8 +181,8 @@ Warden ships a reference controller image definition, compiled into its binary. 
 it on approval, from a fresh build context that contains only that Dockerfile, and pins the
 resulting image ID in config. It also records that ID, with the SHA-256 of the Dockerfile it was
 built from, in Warden's state (never mounted), so a later `init` can reuse the build instead of
-rebuilding, but only if the image is still local, passes the contract checks, and the Dockerfile
-in the binary is unchanged. A Docker label can't serve for this: anyone with Docker access can set
+rebuilding, but only if the image is still local, passes the contract checks, the Dockerfile
+in the binary is unchanged, and its Claude Code is still the newest of the configured channel. A Docker label can't serve for this: anyone with Docker access can set
 one. Any controller image must:
 - run correctly as an arbitrary non-root UID and GID, with no capabilities;
 - install its tools outside `$HOME`, with self-updating turned off (rebuild the image to update);
