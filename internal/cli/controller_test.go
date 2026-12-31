@@ -17,6 +17,7 @@ import (
 	"github.com/rviscuso/warden/internal/docker"
 	"github.com/rviscuso/warden/internal/docker/dockertest"
 	"github.com/rviscuso/warden/internal/paths"
+	"github.com/rviscuso/warden/internal/refimage"
 )
 
 var (
@@ -865,5 +866,29 @@ func TestUpStopsWhenAHostPortIsBusy(t *testing.T) {
 	}
 	if h.called("compose", "-p", "warden", "-f", h.composeFile(), "up", "-d") {
 		t.Error("up applied with a busy host port")
+	}
+}
+
+// A newer Claude Code is a warning on stderr; up goes on. With the newest,
+// or another image than the reference build, it says nothing.
+func TestUpClaudeVersionNotice(t *testing.T) {
+	h := upHost(t)
+	if r := h.run("up"); r.code != ExitOK || strings.Contains(r.stderr, "warning:") || len(h.lookups) != 0 {
+		t.Fatalf("another image: exit %d, lookups %v\n%s", r.code, h.lookups, r.stderr)
+	}
+	sum := images.DockerfileSHA256()
+	refimage.SaveRecord(h.stateDir(), refimage.Record{ImageID: zeroImage, DockerfileSHA256: sum, ClaudeVersion: "2.1.300", ClaudeChannel: "stable", Runtimes: []string{}, BuiltAt: h.now})
+	r := h.run("up")
+	want := "warning: Claude Code 2.1.352 (stable) is available; the image has 2.1.300\n  fix: run warden build, then warden up\n"
+	if r.code != ExitOK || !strings.Contains(r.stderr, want) {
+		t.Fatalf("exit %d, stderr lacks %q:\n%s", r.code, want, r.stderr)
+	}
+	h.claude = "2.1.300"
+	if r := h.run("up"); r.code != ExitOK || strings.Contains(r.stderr, "warning:") {
+		t.Fatalf("up to date: exit %d\n%s", r.code, r.stderr)
+	}
+	h.claudeErr = errors.New("no route to host")
+	if r := h.run("up"); r.code != ExitOK || !strings.Contains(r.stderr, "warning: couldn't check for a newer Claude Code: no route to host\n") {
+		t.Fatalf("lookup failed: exit %d\n%s", r.code, r.stderr)
 	}
 }

@@ -63,29 +63,39 @@ func defineUp(*flag.FlagSet) func(*env, []string) int {
 			fmt.Fprintf(e.stderr, "warden up: %v\n", err)
 			return ExitFail
 		}
-		if code, ok := e.checksFirst("up", "nothing was shown or applied", dirs, home); !ok {
+		rep, code, ok := e.checksFirst("up", "nothing was shown or applied", dirs, home)
+		if !ok {
 			return code
+		}
+		// The update notice is a warning, never a stop (docs/phase-1.md).
+		for _, res := range rep.Results {
+			if res.ID == "controller.claude-version" && res.Status == checks.Warn {
+				fmt.Fprintf(e.stderr, "warning: %s\n", res.Detail)
+				if res.Fix != "" {
+					fmt.Fprintf(e.stderr, "  fix: %s\n", res.Fix)
+				}
+			}
 		}
 		return runController(e, "up", controller.Up)
 	}
 }
 
 // checksFirst runs every check, the canary included, exactly as warden
-// check runs them (read-only). It returns ok, or the exit code after
-// printing the report and what didn't happen.
-func (e *env) checksFirst(name, nothing string, dirs paths.Dirs, home string) (int, bool) {
+// check runs them (read-only). It returns the report and ok, or the exit
+// code after printing the report and what didn't happen.
+func (e *env) checksFirst(name, nothing string, dirs paths.Dirs, home string) (*checks.Report, int, bool) {
 	rep, interrupted := e.runChecks(checks.ModeCheck, dirs, home)
 	if interrupted {
 		printReport(e.stdout, rep, false)
 		fmt.Fprintf(e.stderr, "warden %s: %s\n", name, nothing)
-		return interruptedMsg(e, name), false
+		return rep, interruptedMsg(e, name), false
 	}
 	if !rep.OK() {
 		printReport(e.stdout, rep, false)
 		fmt.Fprintf(e.stderr, "warden %s: a check failed; %s\n", name, nothing)
-		return ExitFail, false
+		return rep, ExitFail, false
 	}
-	return 0, true
+	return rep, 0, true
 }
 
 func defineLogin(*flag.FlagSet) func(*env, []string) int {
@@ -103,7 +113,7 @@ func defineLogin(*flag.FlagSet) func(*env, []string) int {
 			fmt.Fprintf(e.stderr, "warden login: %v\n", err)
 			return ExitFail
 		}
-		if code, ok := e.checksFirst("login", "nothing was started", dirs, home); !ok {
+		if _, code, ok := e.checksFirst("login", "nothing was started", dirs, home); !ok {
 			return code
 		}
 		return runController(e, "login", controller.Login)

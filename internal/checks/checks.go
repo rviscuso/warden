@@ -21,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/rviscuso/warden/internal/claudever"
 	"github.com/rviscuso/warden/internal/config"
 	"github.com/rviscuso/warden/internal/controller"
 	"github.com/rviscuso/warden/internal/docker"
@@ -91,6 +92,10 @@ type Env struct {
 	Canary CanaryEnv
 	// HostListen opens a listener on the host, for host.ports.
 	HostListen func(network, address string) (net.Listener, error)
+	// ClaudeLatest looks up a channel's newest Claude Code version, for
+	// controller.claude-version (production: claudever.Lookup{}.Latest). nil
+	// is a lookup that fails.
+	ClaudeLatest func(ctx context.Context, channel string) (string, error)
 }
 
 // Report is the outcome of a run, plus what init needs to pin the daemon.
@@ -116,6 +121,7 @@ type run struct {
 	rep    *Report
 	status map[string]Status
 
+	imageID   string // controller.image resolved, once it passed
 	runner    docker.Runner
 	runnerErr error
 	info      *dockerInfo
@@ -140,6 +146,7 @@ func Run(env Env) *Report {
 	r.daemonReachable()
 	if env.Mode == ModeCheck {
 		r.controllerImage()
+		r.claudeVersion()
 	}
 	r.daemonMode()
 	r.daemonCgroup()
@@ -501,7 +508,7 @@ func (r *run) controllerImage() {
 	}
 	ref := r.rep.Config.Controller.Image
 	got, err := refimage.Check(r.env.Ctx, rn, ref, r.env.GOARCH)
-	const fix = "build or pull the image, or delete config.json and run warden init to build Warden's reference image"
+	const fix = "build or pull the image, or run warden build to build Warden's reference image"
 	switch {
 	case errors.Is(err, refimage.ErrNotLocal):
 		r.fail(id, title, ref+" is not on this machine", fix)
@@ -510,6 +517,7 @@ func (r *run) controllerImage() {
 		r.fail(id, title, ref+": "+oneLine(err), fix)
 		return
 	}
+	r.imageID = got
 	detail := got
 	if got != ref {
 		detail = ref + " is " + got
@@ -981,4 +989,55 @@ func withoutFix(msg, fix string) string {
 		return msg
 	}
 	return strings.Replace(msg, " (fix: "+fix+")", "", 1)
+}
+
+// claudeVersion is an update notice, never a failure (docs/phase-1.md,
+// controller.claude-version): when controller.image is the recorded
+// reference build, it warns if the configured channel has a newer Claude
+// Code than the build installed, or if the lookup fails. It says nothing
+// about the sandbox. It looks up the version only for the recorded build:
+// for any other image it uses no network.
+func (r *run) claudeVersion() {
+	const id, title = "controller.claude-version", "Claude Code in the controller image is the newest of its channel"
+	const fix = "run warden build, then warden up"
+	if r.imageID == "" {
+		r.pass(id, title, "not checked: controller.image did not pass")
+		return
+	}
+	rec, err := refimage.LoadRecord(r.env.Dirs.State)
+	if err != nil {
+		r.warn(id, title, "not checked: "+oneLine(err), "")
+		return
+	}
+	if rec == nil || rec.ImageID != r.imageID {
+		r.pass(id, title, "not Warden's reference build; not checked")
+		return
+	}
+	channel := r.rep.Config.Controller.Channel()
+	if rec.ClaudeChannel != channel {
+		r.warn(id, title, fmt.Sprintf("the image has Claude Code %s from the %s channel; claude_channel is %s", rec.ClaudeVersion, rec.ClaudeChannel, channel), fix)
+		return
+	}
+	lookup := r.env.ClaudeLatest
+	if lookup == nil {
+		lookup = func(context.Context, string) (string, error) { return "", errors.New("no lookup") }
+	}
+	latest, err := lookup(r.env.Ctx, channel)
+	if err == nil && !claudever.Valid(latest) {
+		err = fmt.Errorf("%q is not a Claude Code version", latest)
+	}
+	if err != nil {
+		r.warn(id, title, "couldn't check for a newer Claude Code: "+oneLine(err), "")
+		return
+	}
+	newer, err := claudever.Newer(latest, rec.ClaudeVersion)
+	if err != nil {
+		r.warn(id, title, "couldn't check for a newer Claude Code: "+oneLine(err), "")
+		return
+	}
+	if newer {
+		r.warn(id, title, fmt.Sprintf("Claude Code %s (%s) is available; the image has %s", latest, channel, rec.ClaudeVersion), fix)
+		return
+	}
+	r.pass(id, title, fmt.Sprintf("Claude Code %s (%s), up to date", rec.ClaudeVersion, channel))
 }

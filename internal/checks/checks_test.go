@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rviscuso/warden/images"
 	"github.com/rviscuso/warden/internal/checks/checkstest"
 	"github.com/rviscuso/warden/internal/docker"
 	"github.com/rviscuso/warden/internal/docker/dockertest"
 	"github.com/rviscuso/warden/internal/paths"
+	"github.com/rviscuso/warden/internal/refimage"
 	"github.com/rviscuso/warden/internal/state"
 )
 
@@ -821,7 +823,7 @@ func TestControllerImageNotLocal(t *testing.T) {
 	h.env.Mode = ModeCheck
 	h.fake.On(argsCtrlImage, dockertest.Response{ExitCode: 1, Stderr: "Error: No such image: sha256:0000"})
 	r := expect(t, h.run(), "controller.image", Fail, "is not on this machine")
-	if !strings.Contains(r.Fix, "warden init") {
+	if !strings.Contains(r.Fix, "warden build") {
 		t.Fatalf("fix %q", r.Fix)
 	}
 }
@@ -1003,4 +1005,75 @@ func TestWorkspaceGit(t *testing.T) {
 	os.Mkdir(dotgit, 0o700)
 	h.writeConfig(h.root, h.sock)
 	expect(t, h.run(), "workspace.git", Fail, "not run: depends on workspace.valid")
+}
+
+// recordBuild records the configured image as Warden's reference build.
+func (h *harness) recordBuild(id, version, channel string) {
+	h.t.Helper()
+	rec := refimage.Record{ImageID: id, DockerfileSHA256: images.DockerfileSHA256(), ClaudeVersion: version, ClaudeChannel: channel, Runtimes: []string{}, BuiltAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	if err := refimage.SaveRecord(h.env.Dirs.State, rec); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestClaudeVersion(t *testing.T) {
+	zero := "sha256:" + strings.Repeat("0", 64)
+	h := newHarness(t)
+	var lookups []string
+	latest, lookupErr := "2.1.352", error(nil)
+	h.env.ClaudeLatest = func(_ context.Context, ch string) (string, error) {
+		lookups = append(lookups, ch)
+		return latest, lookupErr
+	}
+	// Not in init mode.
+	if slices.Contains(ids(h.run()), "controller.claude-version") {
+		t.Fatal("init mode ran controller.claude-version")
+	}
+	h.env.Mode = ModeCheck
+	// Right after controller.image.
+	rep := h.run()
+	got := ids(rep)
+	if i := slices.Index(got, "controller.claude-version"); i < 1 || got[i-1] != "controller.image" {
+		t.Fatalf("controller.claude-version not right after controller.image: %v", got)
+	}
+	// No record: another image, not checked, no lookup.
+	expect(t, rep, "controller.claude-version", Pass, "not Warden's reference build; not checked")
+	h.recordBuild("sha256:"+strings.Repeat("1", 64), "2.1.352", "stable")
+	expect(t, h.run(), "controller.claude-version", Pass, "not Warden's reference build; not checked")
+	if len(lookups) != 0 {
+		t.Fatalf("looked up for another image: %v", lookups)
+	}
+
+	h.recordBuild(zero, "2.1.352", "stable")
+	expect(t, h.run(), "controller.claude-version", Pass, "Claude Code 2.1.352 (stable), up to date")
+	if !slices.Equal(lookups, []string{"stable"}) {
+		t.Fatalf("lookups %v", lookups)
+	}
+	latest = "2.1.358"
+	r := expect(t, h.run(), "controller.claude-version", Warn, "Claude Code 2.1.358 (stable) is available; the image has 2.1.352")
+	if r.Fix != "run warden build, then warden up" {
+		t.Fatalf("fix %q", r.Fix)
+	}
+	latest = "2.1.300" // the channel moved back: not newer
+	expect(t, h.run(), "controller.claude-version", Pass, "Claude Code 2.1.352 (stable), up to date")
+	latest, lookupErr = "", errors.New("dial tcp: i/o timeout")
+	expect(t, h.run(), "controller.claude-version", Warn, "couldn't check for a newer Claude Code: dial tcp: i/o timeout")
+	latest, lookupErr = "<html>", nil
+	expect(t, h.run(), "controller.claude-version", Warn, "couldn't check for a newer Claude Code: ")
+	h.env.ClaudeLatest = nil
+	expect(t, h.run(), "controller.claude-version", Warn, "couldn't check for a newer Claude Code: no lookup")
+
+	// The config asks for another channel than the build has.
+	h.recordBuild(zero, "2.1.358", "latest")
+	r = expect(t, h.run(), "controller.claude-version", Warn, "the image has Claude Code 2.1.358 from the latest channel; claude_channel is stable")
+	if r.Fix != "run warden build, then warden up" {
+		t.Fatalf("fix %q", r.Fix)
+	}
+	// An unreadable record warns; it never fails.
+	h.write("state/warden/reference-image.json", "{", 0o600)
+	expect(t, h.run(), "controller.claude-version", Warn, "not checked: ")
+	// A failing controller.image: not checked.
+	h.fake.On(argsCtrlImage, dockertest.Response{ExitCode: 1, Stderr: "Error: No such image"})
+	rep = h.run()
+	expect(t, rep, "controller.claude-version", Pass, "not checked: controller.image did not pass")
 }
