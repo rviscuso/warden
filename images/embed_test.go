@@ -39,7 +39,11 @@ func TestDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "Claude Code 2.1.309 on debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4, with ca-certificates git ripgrep less procps libatomic1"
+	if ref.ClaudeVersion != "" || ref.ClaudeChannel != "" {
+		t.Fatalf("the version comes from the lookup, not the Dockerfile: %+v", ref)
+	}
+	ref.ClaudeVersion, ref.ClaudeChannel = "2.1.352", "stable"
+	want := "Claude Code 2.1.352 (stable) on debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4, with ca-certificates git ripgrep less procps libatomic1"
 	if ref.String() != want {
 		t.Fatalf("got  %s\nwant %s", ref, want)
 	}
@@ -49,9 +53,10 @@ func TestDescribeRefuses(t *testing.T) {
 	good := string(ControllerDockerfile)
 	cases := map[string][2]string{
 		"no digest base": {"@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS base", " AS base"},
-		"two versions":   {"2.1.309/linux-arm64", "2.1.310/linux-arm64"},
-		"no packages":    {"apt-get install -y --no-install-recommends", "apt-get install -y"},
-		"bad syntax":     {"FROM claude-${TARGETARCH}", "-- FROM claude-${TARGETARCH}"},
+		"two bases":      {"FROM base AS reference", "FROM debian:trixie-slim@sha256:" + strings.Repeat("1", 64) + " AS base\nFROM base AS reference"},
+		"no packages":    {"apt-get install -y --no-install-recommends ca-certificates", "apt-get install -y ca-certificates"},
+		"two installs":   {"FROM base AS claude-download-amd64", "RUN apt-get install -y --no-install-recommends jq &&\nFROM base AS claude-download-amd64"},
+		"bad syntax":     {"FROM base AS reference", "-- FROM base AS reference"},
 	}
 	for name, c := range cases {
 		if !strings.Contains(good, c[0]) {

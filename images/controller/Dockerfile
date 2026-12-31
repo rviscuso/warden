@@ -2,15 +2,15 @@
 # contract in DESIGN.md section 6. See docs/phase-1.md, "Reference controller
 # image". images/images_test.go checks the rules below.
 #
-# Build it yourself, then put its ID in controller.image:
-#   docker build -t warden-controller images/controller
-#   docker image inspect --format '{{.Id}}' warden-controller
+# warden init and warden build build it. To build it yourself, give the
+# Claude Code version (https://downloads.claude.ai/claude-code-releases/stable
+# names the current stable one), then put the image ID in controller.image:
+#   docker buildx build --build-arg CLAUDE_VERSION=<version> \
+#     --iidfile iid images/controller
 #
-# Everything is pinned: the base by digest, Claude Code by version and one
-# SHA-256 per architecture. To update Claude Code, take the version and the
-# linux-x64 and linux-arm64 checksums from
-#   https://downloads.claude.ai/claude-code-releases/<version>/manifest.json
-# change all three below, and rebuild. Self-updating is off.
+# The base is pinned by digest and Anthropic's signing key by checksum and
+# fingerprint; Claude Code is whatever release the build is given, verified
+# against that key (below). Self-updating is off.
 #
 # No "# syntax=" line: that would pull a Dockerfile frontend image.
 # Building needs BuildKit, which docker build uses only with the buildx plugin
@@ -33,20 +33,59 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git ripgrep less procps libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 
-# Claude Code 2.1.309 (stable channel), the native binary install.sh would
-# fetch, outside $HOME and owned by root. One stage per architecture keeps the
-# checksums literal; BuildKit builds only the one TARGETARCH selects.
-FROM base AS claude-amd64
-ADD --checksum=sha256:4d704a8aecbe038affa3000f498ae17c1b4f753add8facb8764120affc99b658 --chmod=0755 \
-    https://downloads.claude.ai/claude-code-releases/2.1.309/linux-x64/claude /usr/local/bin/claude
+# Claude Code: the newest release of a channel, looked up by Warden before
+# the build and passed as --build-arg CLAUDE_VERSION=<version>. Its checksum
+# can't be a literal, so the build proves the binary is Anthropic's instead:
+# Anthropic's release signing key, pinned by checksum here and by
+# fingerprint below, signs each release's manifest.json, which holds the
+# binary's SHA-256 (docs/phase-1.md, "Reference controller image"). The
+# downloads and the check run in stages the final image never builds on:
+# it takes only the verified binary. One download stage per architecture;
+# BuildKit builds only the one TARGETARCH selects.
+FROM base AS claude-download-amd64
+ARG CLAUDE_VERSION
+ADD https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-x64/claude /verify/claude
 
-FROM base AS claude-arm64
-ADD --checksum=sha256:9796dd26899337f687739a0b39a7353b639f062a3436a7b941fcf19a1b757a9b --chmod=0755 \
-    https://downloads.claude.ai/claude-code-releases/2.1.309/linux-arm64/claude /usr/local/bin/claude
+FROM base AS claude-download-arm64
+ARG CLAUDE_VERSION
+ADD https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-arm64/claude /verify/claude
+
+FROM claude-download-${TARGETARCH} AS claude-verify
+ARG CLAUDE_VERSION
+ARG TARGETARCH
+# Anthropic Claude Code Release Signing <security@anthropic.com>, as
+# published at https://downloads.claude.ai/keys/claude-code.asc; Claude
+# Code's documentation gives its fingerprint, required below. To rotate
+# it: download the new key, check its fingerprint against the
+# documentation, and change the checksum and the fingerprint together.
+ADD --checksum=sha256:bd70a5e4a268002704024ceba7f8446024114e94f3f0bdd11c23a9e592be81c6 \
+    https://downloads.claude.ai/keys/claude-code.asc /verify/claude-code.asc
+ADD https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/manifest.json /verify/manifest.json
+ADD https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/manifest.json.sig /verify/manifest.json.sig
+# gpgv checks a signature against the given keyring only, and reads keys
+# in binary form: sed and base64 turn the armored key into that. The
+# VALIDSIG status line names the signing key's full fingerprint, so a
+# signature by any other key fails even if the keyring held one. Then the
+# manifest must be for the version asked for, and the binary must have the
+# manifest's checksum for this platform.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gpgv jq \
+ && rm -rf /var/lib/apt/lists/* \
+ && cd /verify \
+ && echo "$CLAUDE_VERSION" | grep -Eqx '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}' \
+ && case "$TARGETARCH" in amd64) platform=linux-x64 ;; arm64) platform=linux-arm64 ;; *) exit 1 ;; esac \
+ && sed -e '1,/^$/d' -e '/^=/d' -e '/^-----/d' claude-code.asc | base64 -d > claude-code.gpg \
+ && gpgv --status-fd 1 --keyring ./claude-code.gpg manifest.json.sig manifest.json > gpgv.status \
+ && grep -Eq '^\[GNUPG:\] VALIDSIG 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE ' gpgv.status \
+ && test "$(jq -er .version manifest.json)" = "$CLAUDE_VERSION" \
+ && sum="$(jq -er --arg p "$platform" '.platforms[$p].checksum' manifest.json)" \
+ && echo "$sum  claude" | sha256sum -c -
 
 # Named so that runtime stages (docs/phase-1b.md) can build on it in the same
-# file; built alone, the name changes nothing.
-FROM claude-${TARGETARCH} AS reference
+# file; built alone, the name changes nothing. It builds on base, never on a
+# claude-* stage, and copies only the verified binary, owned by root.
+FROM base AS reference
+COPY --from=claude-verify --chmod=0755 /verify/claude /usr/local/bin/claude
 
 # Warden mounts the agent home over /home/agent and the workspace over
 # /workspace, and sets DISABLE_AUTOUPDATER itself too.
